@@ -21,6 +21,13 @@ Control Discord history crawl, transcript compilation, and File Search upload fo
 - Seed: per-guild SQLite DB (`client.getDatabase(guildId)`) plus `client.chatBackfill` stub for `start` / `pause` / `resume`.
 - Reach: `ctx.run("backfill", { subcommand: "status" })` works against an isolated temp SQLite DB; live Discord channel history crawling and Gemini File Search uploads require a real bot session.
 
+## /bender
+
+Hidden bot-owner runtime status command (`/bender status`) showing configured Gemini models, runtime SDK/Node versions, uptime, deploy commit/version, server count, last recorded Gemini smoke test, and an optional bounded live Gemini ping.
+
+- Seed: `OWNER_USER_ID` env var or `config.botOwnerId` matching `interaction.user.id`, optional `gemini-smoke-result.json` file, and stubbed `client.geminiAI` for offline ping checks.
+- Reach: `test/benderStatus.test.js` covers owner gating (owner allowed, non-owner and guild admin refused), deferral, timeout/error handling, smoke-test hook, and secret redaction. `ctx.run("bender", { subcommand: "status", isOwner: true, booleans: { ping: false } })` runs offline; live Gemini ping and Discord embed rendering require a real Discord test run.
+
 ## /bgg
 
 BoardGameGeek lookup with autocomplete and detail/visibility choices.

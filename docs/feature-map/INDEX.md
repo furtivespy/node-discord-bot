@@ -23,6 +23,16 @@ Control Discord history crawl for chat memory
 - Tests: none
 - Subcommands: `status`, `start`, `pause`, `resume`, `prioritize`
 
+## /bender
+
+Bot owner: Bender runtime status, SDK versions, and Gemini health
+
+- Source: `slashcommands/util/bender.js`
+- Category: admin
+- Permission: Bot Owner, Administrator, hidden
+- Tests: `test/benderStatus.test.js`
+- Subcommands: `status`
+
 ## /bgg
 
 Look up a game on Board Game Geek

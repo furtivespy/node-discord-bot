@@ -22,6 +22,8 @@ import { extractImageCallout } from "./imageCallout.js";
 import { createContextPackService, persistGuildPackStatus, scrubErrorMessage } from "./contextPacks.js";
 import { recordImageGenResult } from "./guildHealth.js";
 
+const GEMINI_CHAT_MODEL = "gemini-3.8-flash";
+const GEMINI_IMAGE_MODEL = "gemini-nano-banana-2.1";
 const GROUNDING_FILE_SEARCH = "file_search";
 const GROUNDING_GOOGLE_SEARCH = "google_search";
 const GROUNDING_NONE = "none";
@@ -136,6 +138,13 @@ function describeError(error) {
 function isNetworkFetchError(error) {
   const message = `${error?.message || ""} ${error?.cause?.message || ""}`;
   return /fetch failed|HeadersTimeoutError|UND_ERR|ECONNRESET|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|certificate/i.test(message);
+}
+
+function getConfiguredGeminiModels() {
+  return {
+    chat: GEMINI_CHAT_MODEL,
+    image: GEMINI_IMAGE_MODEL,
+  };
 }
 
 const createGeminiAI = (client) => {
@@ -320,7 +329,7 @@ class GeminiAI {
     async chooseGrounding(contents) {
       try {
         const result = await this.AI2.models.generateContent({
-          model: "gemini-3.8-flash",
+          model: GEMINI_CHAT_MODEL,
           contents,
           config: {
             maxOutputTokens: 128,
@@ -402,7 +411,7 @@ class GeminiAI {
         };
         if (tools.length > 0) config.tools = tools;
         const result = await this.AI2.models.generateContent({
-          model: "gemini-3.8-flash",
+          model: GEMINI_CHAT_MODEL,
           contents,
           config,
         })
@@ -593,7 +602,7 @@ class GeminiAI {
 
         try {
             const result = await this.AI2.models.generateContent({
-                model: "gemini-3.8-flash",
+                model: GEMINI_CHAT_MODEL,
                 contents: prompt,
             });
             const {response} = await this.processResponse(result, "Bender");
@@ -615,7 +624,7 @@ class GeminiAI {
       try {
         //const result = await this.model.generateContent(this.buildBasicPrompt(prompt));
         const result = await this.AI2.models.generateContent({
-          model: "gemini-3.8-flash",
+          model: GEMINI_CHAT_MODEL,
           contents: this.buildBasicPrompt(prompt),
         })
         const {response, imageResponse} = await this.processResponse(result, "Bender")
@@ -640,7 +649,7 @@ class GeminiAI {
         console.log("Generating image with prompt: ", prompt);
 
         const result = await this.AI2.models.generateContent({
-          model: "gemini-nano-banana-2.1",
+          model: GEMINI_IMAGE_MODEL,
           contents: prompt,
           config: {
             responseModalities: ["IMAGE"],
@@ -835,4 +844,10 @@ class GeminiAI {
 }
 }
 
-export { createGeminiAI, historyWindowFromFetch };
+export {
+  GEMINI_CHAT_MODEL,
+  GEMINI_IMAGE_MODEL,
+  createGeminiAI,
+  getConfiguredGeminiModels,
+  historyWindowFromFetch,
+};
