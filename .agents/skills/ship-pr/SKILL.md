@@ -14,14 +14,38 @@ Policy lives in [docs/merge-policy.md](../../../docs/merge-policy.md); the decis
 3. **Pick the risk tier** from [docs/merge-policy.md](../../../docs/merge-policy.md) (`low`, `medium`, `high`). First run `gh pr diff <n> --name-only | node scripts/pr-risk.js`: if it prints `high`, the tier is high, whatever the PR says. Otherwise judge the rest of the policy yourself. A `User call-out` that is not `none`, a `major` label, or `profile:high-risk` escalation also makes it high.
 4. **Gather state and ask for the next step:**
 
+   Normalize `gh pr view` into the `kcd-skills` schema (`npx kcd-skills@latest autopilot ship-pr --schema` prints the full format). `gh`'s `statusCheckRollup` returns uppercase values (`COMPLETED`, `SUCCESS`, `SKIPPED`) that `kcd-skills` rejects unless mapped to lowercase `success | failure | pending | neutral`:
+
    ```sh
-   gh pr view <n> --json number,url,state,isDraft,mergeable,mergeStateStatus,headRefOid,statusCheckRollup,reviewDecision,body
+   gh pr view <n> --json number,url,state,isDraft,mergeable,mergeStateStatus,headRefOid,statusCheckRollup,reviewDecision --jq '{
+     number,
+     url,
+     state,
+     draft: .isDraft,
+     conflicts: (.mergeable == "CONFLICTING" or .mergeStateStatus == "DIRTY"),
+     behind: (.mergeStateStatus == "BEHIND"),
+     headSha: .headRefOid,
+     reviewDecision: (if .reviewDecision == "" then null else .reviewDecision end),
+     checks: [(.statusCheckRollup // [])[] | ({
+       name: (.name // .context),
+       status: (
+         if .__typename == "StatusContext" then
+           ({SUCCESS: "success", PENDING: "pending", EXPECTED: "pending"}[.state] // "failure")
+         elif .status != "COMPLETED" then
+           "pending"
+         else
+           ({SUCCESS: "success", SKIPPED: "neutral", NEUTRAL: "neutral"}[.conclusion] // "failure")
+         end
+       )
+     } + (if (.detailsUrl // .targetUrl) then {url: (.detailsUrl // .targetUrl)} else {} end))],
+     reviews: []
+   }' > state.json
    npx kcd-skills@latest autopilot ship-pr --input state.json --risk <tier> --json
    ```
 
-   `npx kcd-skills@latest autopilot ship-pr --schema` prints the state format. Map checks to `{name, status}` (use the check names, for example `lint` and `test`), and set `headSha` to `headRefOid`.
+   Read the PR body (`gh pr view <n> --json body --jq .body`) to verify Step 2's `<!-- qa-status -->` block (check names here are for example `lint` and `test`).
 
-   QA Department writes a PR block rather than a GitHub review, so add `{"login": "qa-department", "state": "COMMENTED"}` to `reviews` **only when all four hold**: `Verdict: PASS`, `Depth` satisfies the diff/profile (never `skip` for runtime code or dependency bumps), `Head` equals the current `headRefOid`, and `For you to test` is `none`. If `Head` is stale or `For you to test` is not `none`, **park for the owner**: do not merge, leave a short PR comment with why and what the owner must do, and stop. Do not omit the review and wait. If `Verdict` is pending or missing for `headRefOid`, return to QA rather than waiting silently.
+   QA Department writes a PR block rather than a GitHub review, so add `{"login": "qa-department", "state": "COMMENTED"}` to `reviews` in `state.json` **only when all four hold**: `Verdict: PASS`, `Depth` satisfies the diff/profile (never `skip` for runtime code or dependency bumps), `Head` equals the current `headRefOid`, and `For you to test` is `none`. If `Head` is stale or `For you to test` is not `none`, **park for the owner**: do not merge, leave a short PR comment with why and what the owner must do, and stop. Do not omit the review and wait. If `Verdict` is pending or missing for `headRefOid`, return to QA rather than waiting silently.
 5. **Route the autopilot action (no code edits here):**
    - `merge`: proceed to Step 6.
    - `wait` or `mark-ready`: handle or report status.
