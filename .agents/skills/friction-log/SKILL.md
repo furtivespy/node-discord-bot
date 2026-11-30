@@ -27,16 +27,17 @@ If you hit nothing that meets the bar, file nothing. Do not file feature ideas (
 ## How to file
 
 1. **Search first.** List open issues with label `friction` in the **Bender Bot** project and skip yours if one already covers it. Add a comment with what you saw instead.
-2. **One papercut per issue.**
-3. **Title:** what is wrong, in one line (`npm test fails on Windows without openssl on PATH`).
-4. **Description:** use these headings.
+2. **Project (required):** always assign the issue to Linear team **Furtivespy** (`FUR`) and project **Bender Bot** (e.g., pass `project: "Bender Bot"` via Linear MCP). If your runner's issue tool (such as T3 Code's built-in `create_issue`) does not expose Linear `project` or `priority` fields, prefix the title with `Bender Bot: ` and put `Project: Bender Bot` and `Priority: <level>` at the top of the description so it never lands unassigned without context.
+3. **One papercut per issue.**
+4. **Title:** what is wrong, in one line (`npm test fails on Windows without openssl on PATH`).
+5. **Description:** use these headings.
    - What happened
    - What you expected or wanted
    - How to reproduce (exact commands, branch or commit)
    - Cost (time, retries, wrong output)
    - Relevant files or commands
-5. **Labels:** `friction`. Add `needs-decision` when fixing it needs the owner's call (a product choice, or anything on the hesitate list in [ADR 0003](../../../docs/adr/0003-agent-defaults-to-no.md)).
-6. **Priority** (Linear's field):
+6. **Labels:** `friction`. Add `needs-decision` when fixing it needs the owner's call (a product choice, or anything on the hesitate list in [ADR 0003](../../../docs/adr/0003-agent-defaults-to-no.md)).
+7. **Priority** (Linear's field):
 
    | Priority | Use when |
    | --- | --- |
@@ -46,7 +47,7 @@ If you hit nothing that meets the bar, file nothing. Do not file feature ideas (
    | Low | Nice to have; batch it with nearby work |
 
    Leave no issue without a priority.
-7. **Keep secrets and user data out:** no tokens, `.env` contents, published context-pack CSV URLs, Discord user or guild IDs from production, or log lines that contain them.
+8. **Keep secrets and user data out:** no tokens, `.env` contents, published context-pack CSV URLs, Discord user or guild IDs from production, or log lines that contain them.
 
 ## Linking
 
