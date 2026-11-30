@@ -65,7 +65,7 @@
     "wtf-plugin-markdown": "^1.0.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.8",
+    "@biomejs/biome": "2.6.9",
     "@flydotio/dockerfile": "^0.7.15"
   },
   "overrides": {
