@@ -41,15 +41,22 @@ function embedPlainText(embed) {
   return parts.join("\n").trim();
 }
 
-function summarizePayload(kind, payload) {
+function summarizePayload(kind, payload, { defaultEphemeral = false } = {}) {
   if (typeof payload === "string") {
-    return { kind, text: payload, embeds: [], visibility: "public", components: 0, files: 0 };
+    return {
+      kind,
+      text: payload,
+      embeds: [],
+      visibility: defaultEphemeral ? "ephemeral" : "public",
+      components: 0,
+      files: 0,
+    };
   }
   return {
     kind,
     text: payload?.content ?? null,
     embeds: (payload?.embeds || []).map(embedPlainText).filter(Boolean),
-    visibility: isEphemeral(payload) ? "ephemeral" : "public",
+    visibility: defaultEphemeral || isEphemeral(payload) ? "ephemeral" : "public",
     components: payload?.components?.length ?? 0,
     files: payload?.files?.length ?? 0,
   };
@@ -92,6 +99,7 @@ function createFakeInteraction(options = {}) {
   } = options;
 
   const calls = { reply: [], editReply: [], followUp: [], messageEdit: [] };
+  const state = { deferredEphemeral: false };
   const createdTimestamp = Date.now();
   const message = {
     id: "control-message-1",
@@ -137,12 +145,14 @@ function createFakeInteraction(options = {}) {
       getUser: (name) => (name in users ? users[name] : null),
       getChannel: (name) => (name in channels ? channels[name] : null),
     },
-    async deferReply() {
+    async deferReply(payload) {
       this.deferred = true;
+      state.deferredEphemeral = isEphemeral(payload);
       return { resource: { message } };
     },
     async reply(payload) {
       this.replied = true;
+      if (isEphemeral(payload)) state.deferredEphemeral = true;
       calls.reply.push(payload);
       return payload?.withResponse ? { resource: { message } } : message;
     },
@@ -157,7 +167,7 @@ function createFakeInteraction(options = {}) {
     ...interactionExtras,
   };
 
-  return { interaction, calls };
+  return { interaction, calls, state };
 }
 
 async function loadSlashCollection(client) {
@@ -267,13 +277,15 @@ async function runFixtureFile(filePath) {
 
       const CommandMod = await import(pathToFileURL(path.join(ROOT, entry.source)).href);
       const command = new CommandMod.default(client);
-      const { interaction, calls } = createFakeInteraction(options);
+      const { interaction, calls, state } = createFakeInteraction(options);
 
       await command.execute(interaction);
 
       const replies = [
         ...calls.reply.map((p) => summarizePayload("reply", p)),
-        ...calls.editReply.map((p) => summarizePayload("editReply", p)),
+        ...calls.editReply.map((p) =>
+          summarizePayload("editReply", p, { defaultEphemeral: state.deferredEphemeral })
+        ),
         ...calls.followUp.map((p) => summarizePayload("followUp", p)),
         ...calls.messageEdit.map((p) => summarizePayload("messageEdit", p)),
       ];
@@ -336,4 +348,11 @@ function formatSummary(summary) {
   return lines.join("\n");
 }
 
-export { allText, createMapStore, formatSummary, runFixtureFile };
+export {
+  allText,
+  createFakeInteraction,
+  createMapStore,
+  formatSummary,
+  runFixtureFile,
+  summarizePayload,
+};
