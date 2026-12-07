@@ -1,7 +1,7 @@
 import { describe, it, before } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import zlib from "node:zlib";
@@ -1220,6 +1220,118 @@ describe("pinned HTTPS agent lookup", () => {
   });
 });
 
+function windowsOpensslCandidates(env = process.env) {
+  const candidates = [];
+  const programFiles = env.ProgramFiles || "C:\\Program Files";
+  const programFilesX86 = env["ProgramFiles(x86)"];
+  const localAppData = env.LOCALAPPDATA;
+
+  candidates.push(
+    join(programFiles, "Git", "usr", "bin", "openssl.exe"),
+    join(programFiles, "Git", "mingw64", "bin", "openssl.exe"),
+    join(programFiles, "OpenSSL-Win64", "bin", "openssl.exe")
+  );
+  if (programFilesX86) {
+    candidates.push(join(programFilesX86, "Git", "usr", "bin", "openssl.exe"));
+  }
+  if (localAppData) {
+    candidates.push(join(localAppData, "Programs", "Git", "usr", "bin", "openssl.exe"));
+  }
+  return [...new Set(candidates)];
+}
+
+function formatOpensslError(bin, result) {
+  const detail =
+    result.error?.message ||
+    result.stderr?.trim() ||
+    result.stdout?.trim() ||
+    (result.signal ? `terminated by ${result.signal}` : `exit status ${result.status ?? "unknown"}`);
+  return `openssl failed (${bin}): ${detail}`;
+}
+
+function runOpenssl(
+  args,
+  { platform = process.platform, env = process.env, spawn = spawnSync, fileExists = existsSync } = {}
+) {
+  let bin = "openssl";
+  let result = spawn(bin, args, { encoding: "utf8" });
+
+  if (result.error?.code === "ENOENT" && platform === "win32") {
+    for (const candidate of windowsOpensslCandidates(env)) {
+      if (!fileExists(candidate)) continue;
+      bin = candidate;
+      result = spawn(bin, args, { encoding: "utf8" });
+      if (result.error?.code !== "ENOENT") break;
+    }
+  }
+
+  if (result.error || result.status !== 0) {
+    throw new Error(formatOpensslError(bin, result));
+  }
+  return result;
+}
+
+describe("runOpenssl test helper", () => {
+  it("falls back to common Windows openssl.exe locations on ENOENT", () => {
+    const expectedFallback = join("C:\\Program Files", "Git", "usr", "bin", "openssl.exe");
+    const calls = [];
+    const result = runOpenssl(["version"], {
+      platform: "win32",
+      env: { ProgramFiles: "C:\\Program Files" },
+      fileExists: (candidate) => candidate === expectedFallback,
+      spawn: (bin) => {
+        calls.push(bin);
+        if (bin === "openssl") {
+          const err = new Error("spawnSync openssl ENOENT");
+          err.code = "ENOENT";
+          return { status: null, error: err };
+        }
+        return { status: 0, stdout: "OpenSSL 3.0.0\n", stderr: "" };
+      },
+    });
+    assert.equal(result.status, 0);
+    assert.deepEqual(calls, ["openssl", expectedFallback]);
+  });
+
+  it("includes spawnSync error.message instead of undefined when openssl is unavailable", () => {
+    assert.throws(
+      () =>
+        runOpenssl(["version"], {
+          platform: "win32",
+          env: { ProgramFiles: "C:\\Program Files" },
+          fileExists: () => false,
+          spawn: () => {
+            const err = new Error("spawnSync openssl ENOENT");
+            err.code = "ENOENT";
+            return { status: null, error: err };
+          },
+        }),
+      /openssl failed \(openssl\): spawnSync openssl ENOENT/
+    );
+  });
+
+  it("does not probe Windows fallback paths on non-Windows platforms", () => {
+    let checkedExists = false;
+    assert.throws(
+      () =>
+        runOpenssl(["version"], {
+          platform: "linux",
+          fileExists: () => {
+            checkedExists = true;
+            return true;
+          },
+          spawn: () => {
+            const err = new Error("spawnSync openssl ENOENT");
+            err.code = "ENOENT";
+            return { status: null, error: err };
+          },
+        }),
+      /openssl failed \(openssl\): spawnSync openssl ENOENT/
+    );
+    assert.equal(checkedExists, false);
+  });
+});
+
 describe("default nativeContextPackFetch against local HTTPS", () => {
   let tlsCreds;
 
@@ -1227,9 +1339,8 @@ describe("default nativeContextPackFetch against local HTTPS", () => {
     const dir = mkdtempSync(join(tmpdir(), "context-pack-tls-"));
     const keyPath = join(dir, "key.pem");
     const certPath = join(dir, "cert.pem");
-    const generated = spawnSync(
-      "openssl",
-      [
+    try {
+      runOpenssl([
         "req",
         "-x509",
         "-newkey",
@@ -1245,17 +1356,14 @@ describe("default nativeContextPackFetch against local HTTPS", () => {
         "/CN=example.com",
         "-addext",
         "subjectAltName=DNS:example.com",
-      ],
-      { encoding: "utf8" }
-    );
-    if (generated.status !== 0) {
-      throw new Error(`openssl failed: ${generated.stderr || generated.stdout}`);
+      ]);
+      tlsCreds = {
+        key: readFileSync(keyPath),
+        cert: readFileSync(certPath),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
-    tlsCreds = {
-      key: readFileSync(keyPath),
-      cert: readFileSync(certPath),
-    };
-    rmSync(dir, { recursive: true, force: true });
   });
 
   async function withLocalHttps(handler, run) {
