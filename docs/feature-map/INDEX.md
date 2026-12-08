@@ -85,7 +85,7 @@ Adjust bot settings for this server
 - Source: `slashcommands/util/config.js`
 - Category: admin
 - Permission: Administrator
-- Tests: `test/guildConfigOverview.test.js`, `test/qaUnlock.test.js`
+- Tests: `test/guildConfigOverview.test.js`, `test/personalityConfig.test.js`, `test/qaUnlock.test.js`
 - Subcommands: `list`, `botprefix`, `randomresponsepercent`, `markovlevel`, `enablecommand`, `disablecommand`, `skipchannel`, `unskipchannel`, `overview`
 
 ## /context
@@ -289,7 +289,7 @@ Alias for /personality (manage the bot's AI personality).
 
 - Source: `slashcommands/util/setpersonality.js`
 - Category: chat
-- Permission: User
+- Permission: Administrator, ManageGuild, guild-only
 - Tests: `test/guildConfigOverview.test.js`, `test/personalityConfig.test.js`, `test/personalityRoleFrame.test.js`
 - Subcommands: `set`, `view`, `reset`
 

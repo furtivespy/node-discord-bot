@@ -19,6 +19,7 @@ import roleFrame from "../modules/prompt_components/role_frame.js";
 import Chatbot from "../commands/other/ChatBot.js";
 import Personality, { canManagePersonality } from "../slashcommands/util/personality.js";
 import SetPersonality from "../slashcommands/util/setpersonality.js";
+import Config from "../slashcommands/util/config.js";
 import {
   buildGuildSnapshot,
   formatOverviewText,
@@ -163,6 +164,10 @@ describe("personalityConfig parsing & migration", () => {
     assert.equal(normalizeKnobInput("off_limits", "none").value, "");
 
     assert.equal(normalizeKnobInput("snark", "mega").ok, false);
+    assert.equal(normalizeKnobInput("snark", "constructor").ok, false);
+    assert.equal(normalizeKnobInput("snark", "__proto__").ok, false);
+    assert.equal(normalizeKnobInput("snark", "toString").ok, false);
+    assert.equal(resolvePersonalityConfig({ [SETTINGS_KEY]: { snark: "constructor" } }).snark, "normal");
     assert.equal(normalizeKnobInput("unprompted_chance", "150").ok, false);
     assert.equal(normalizeKnobInput("unprompted_chance", "0.4").ok, false);
     assert.equal(normalizeKnobInput("unprompted_chance", "-0.4").ok, false);
@@ -410,6 +415,14 @@ describe("/personality slash command", () => {
     assert.match(denied.replies[0].content, /administrators/i);
 
     const legacyCmd = new SetPersonality(client);
+    const legacyJson = legacyCmd.data.toJSON();
+    assert.equal(legacyJson.dm_permission, false);
+    assert.equal(
+      new PermissionsBitField(legacyJson.default_member_permissions).has(
+        PermissionsBitField.Flags.ManageGuild
+      ),
+      true
+    );
     const legacyDenied = makeInteraction({ subcommand: "set", strings: { personality: "detective" }, permissions: [], userId: "regular-user" });
     await legacyCmd.execute(legacyDenied);
     assertEphemeral(legacyDenied.replies[0]);
@@ -558,5 +571,27 @@ describe("/personality slash command", () => {
     assert.match(text, /Personality: Hardboiled AI Detective · snark: full roast/);
     assert.match(text, /Unprompted chat: 2 channels · 20% · 90s cooldown/);
     assert.ok(buildPersonalityEmbed(resolvePersonalityConfig({})).toJSON().fields.length === 4);
+  });
+
+  it("keeps /config randomresponsepercent and /config list in sync with unprompted_chance", async () => {
+    const client = makeClient({
+      g1: { [SETTINGS_KEY]: { unprompted_chance: 30 } },
+    });
+    const configCmd = new Config(client);
+
+    const listInt = makeInteraction({ subcommand: "list" });
+    await configCmd.execute(listInt);
+    assert.match(listInt.replies[0].content, /\[Current: 30%\]/);
+
+    const setInt = {
+      ...makeInteraction({ subcommand: "randomresponsepercent" }),
+      options: {
+        getSubcommand: () => "randomresponsepercent",
+        getInteger: (name) => (name === "percent" ? 12 : null),
+      },
+    };
+    await configCmd.execute(setInt);
+    assert.equal(resolvePersonalityConfig(client.getSettings({ id: "g1" })).unprompted_chance, 12);
+    assert.match(setInt.replies[0].content, /12%/);
   });
 });

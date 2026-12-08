@@ -1,7 +1,7 @@
 import SlashCommand from "../../base/SlashCommand.js";
 
 import { SlashCommandBuilder } from "@discordjs/builders";
-import { MessageFlags } from "discord.js";
+import { MessageFlags, PermissionsBitField } from "discord.js";
 
 import { PERSONALITY_NAMES } from "../../modules/guildConfigOverview.js";
 import { canManagePersonality } from "./personality.js";
@@ -19,11 +19,14 @@ class SetPersonality extends SlashCommand {
       name: "setpersonality",
       description: "Alias for /personality (manage the bot's AI personality).",
       category: "chat",
-      guildOnly: true
+      guildOnly: true,
+      permLevel: "Administrator",
     });
     this.data = new SlashCommandBuilder()
       .setName(this.help.name)
       .setDescription(this.help.description)
+      .setDMPermission(false)
+      .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageGuild)
       .addSubcommand((option) =>
         option
           .setName("set")

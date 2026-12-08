@@ -13,6 +13,10 @@ import {
   formatOverviewJson,
   splitDiscordMessages,
 } from "../../modules/guildConfigOverview.js";
+import {
+  resolvePersonalityConfig,
+  updateGuildPersonalityConfig,
+} from "../../modules/personalityConfig.js";
 
 const configsThatMatter = [
   {
@@ -274,13 +278,14 @@ class Config extends SlashCommand {
 
   async list(interaction) {
     const settings = this.client.getSettings(interaction.guild);
+    const personalityConfig = resolvePersonalityConfig(settings);
     let listMessage = configsThatMatter
       .map((config) => {
         let value = '';
         if (config.name === 'botPrefix') {
           value = ` '[Current: ${settings.prefix}]'`;
         } else if (config.name === 'randomResponsePercent') {
-          value = ` '[Current: ${settings.randRspPct}%]'`;
+          value = ` '[Current: ${personalityConfig.unprompted_chance}%]'`;
         } else if (config.name === 'markovLevel') {
           value = ` '[Current: ${settings.markovLevel}]'`;
         }
@@ -324,14 +329,19 @@ class Config extends SlashCommand {
       }
       if (!this.client.settings.has(interaction.guild.id)) this.client.settings.set(interaction.guild.id, {});
       this.client.settings.set(interaction.guild.id, percent, "randRspPct");
+      updateGuildPersonalityConfig(this.client, interaction.guild.id, (current) => ({
+        ...current,
+        unprompted_chance: percent,
+      }));
       await interaction.reply({
-        content: `Random response percent set to: \`${percent}\``,
+        content: `Unprompted reply chance set to: \`${percent}%\` (applies inside channels listed in \`/personality channels\`).`,
         flags: MessageFlags.Ephemeral,
       });
       return;
     }
+    const effective = resolvePersonalityConfig(settings).unprompted_chance;
     await interaction.reply({
-      content: `The current random response percent is: \`${settings.randRspPct}\``,
+      content: `The current unprompted reply chance is: \`${effective}%\` (applies inside channels listed in \`/personality channels\`).`,
       flags: MessageFlags.Ephemeral,
     });
   }

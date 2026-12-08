@@ -173,13 +173,13 @@ function normalizeToken(value) {
 }
 
 function parseEnumKnob(knobName, rawValue) {
-  const spec = TONE_KNOBS[knobName];
+  const spec = Object.hasOwn(TONE_KNOBS, knobName) ? TONE_KNOBS[knobName] : null;
   if (!spec) return null;
   if (rawValue === undefined || rawValue === null || rawValue === "") {
     return spec.default;
   }
   const token = normalizeToken(rawValue);
-  return spec.aliases[token] || spec.default;
+  return Object.hasOwn(spec.aliases, token) ? spec.aliases[token] : spec.default;
 }
 
 function parseOffLimits(rawValue) {
@@ -296,10 +296,10 @@ function resolvePersonalityConfig(settings = {}) {
 
 function normalizeKnobInput(knob, rawValue) {
   const key = normalizeToken(knob);
-  if (Object.prototype.hasOwnProperty.call(TONE_KNOBS, key)) {
+  if (Object.hasOwn(TONE_KNOBS, key)) {
     const spec = TONE_KNOBS[key];
     const token = normalizeToken(rawValue);
-    const normalized = spec.aliases[token];
+    const normalized = Object.hasOwn(spec.aliases, token) ? spec.aliases[token] : null;
     if (!normalized) {
       const validList = spec.choices.map((c) => `\`${spec.display[c]}\``).join(", ");
       return {
