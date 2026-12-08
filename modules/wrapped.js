@@ -27,8 +27,18 @@ const COLORS = {
   roast: 0x9b59b6,
 };
 
-function truncate(text, max) {
+const MAX_COMBINED_EMBED_CHARS = 5800;
+
+function truncateInline(text, max) {
   const s = String(text || "").replace(/\s+/g, " ").trim();
+  if (s.length <= max) return s;
+  return `${s.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+}
+
+function truncateMultiline(text, max) {
+  const s = String(text || "")
+    .replace(/\r\n?/g, "\n")
+    .trim();
   if (s.length <= max) return s;
   return `${s.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
 }
@@ -37,14 +47,56 @@ function formatNumber(n) {
   return Number(n || 0).toLocaleString("en-US");
 }
 
+function embedCharCount(embed) {
+  const json = typeof embed?.toJSON === "function" ? embed.toJSON() : embed || {};
+  let total = 0;
+  if (json.title) total += json.title.length;
+  if (json.description) total += json.description.length;
+  if (json.footer?.text) total += json.footer.text.length;
+  if (json.author?.name) total += json.author.name.length;
+  for (const field of json.fields || []) {
+    if (field.name) total += field.name.length;
+    if (field.value) total += field.value.length;
+  }
+  return total;
+}
+
+/**
+ * Ensure the combined character count of all embeds stays within Discord's
+ * 6,000-character message embed limit by trimming long descriptions if needed.
+ */
+function enforceCombinedEmbedLimit(embeds, maxTotal = MAX_COMBINED_EMBED_CHARS) {
+  let total = embeds.reduce((sum, e) => sum + embedCharCount(e), 0);
+  if (total <= maxTotal) return embeds;
+
+  // Trim from the largest descriptions first (roast, then reactions) while preserving newlines.
+  const order = [3, 1, 2, 0];
+  for (const idx of order) {
+    if (total <= maxTotal) break;
+    const embed = embeds[idx];
+    if (!embed) continue;
+    const json = embed.toJSON();
+    const desc = json.description || "";
+    if (desc.length > 200) {
+      const overflow = total - maxTotal;
+      const targetLen = Math.max(200, desc.length - overflow);
+      const trimmed = truncateMultiline(desc, targetLen);
+      embed.setDescription(trimmed);
+      total -= desc.length - trimmed.length;
+    }
+  }
+  return embeds;
+}
+
 function buildNumbersEmbed({ guildName, year, stats, isPreview }) {
+  const safeGuild = truncateInline(guildName, 80);
   const embed = new EmbedBuilder()
     .setColor(COLORS.numbers)
-    .setTitle(`📊 ${truncate(guildName, 80)} Wrapped ${year} — The Year in Numbers`)
+    .setTitle(`📊 ${safeGuild} Wrapped ${year} — The Year in Numbers`)
     .setDescription(
       isPreview
-        ? `Year-to-date preview from archived channels in **${guildName}**.`
-        : `A look back at **${year}** in **${guildName}** (from tracked/backfilled channels).`
+        ? `Year-to-date preview from archived channels in **${safeGuild}**.`
+        : `A look back at **${year}** in **${safeGuild}** (from tracked/backfilled channels).`
     );
 
   const statLines = [
@@ -68,21 +120,21 @@ function buildNumbersEmbed({ guildName, year, stats, isPreview }) {
 
   embed.addFields({
     name: "📈 Server Stats",
-    value: truncate(statLines.join("\n") || "No stats available.", 1024),
+    value: truncateMultiline(statLines.join("\n") || "No stats available.", 900),
   });
 
   const awardLines = [
     stats.chattiestPoster
-      ? `🏆 **Chattiest poster:** **${stats.chattiestPoster.name}** (${formatNumber(stats.chattiestPoster.count)} messages)`
+      ? `🏆 **Chattiest poster:** **${truncateInline(stats.chattiestPoster.name, 60)}** (${formatNumber(stats.chattiestPoster.count)} messages)`
       : null,
     stats.mostTaggedBender
-      ? `🤖 **Most often tagged Bender:** **${stats.mostTaggedBender.name}** (${formatNumber(stats.mostTaggedBender.count)} times)`
+      ? `🤖 **Most often tagged Bender:** **${truncateInline(stats.mostTaggedBender.name, 60)}** (${formatNumber(stats.mostTaggedBender.count)} times)`
       : "🤖 **Most often tagged Bender:** Nobody tagged Bender yet this year!",
   ].filter(Boolean);
 
   embed.addFields({
     name: "🏅 People Awards",
-    value: truncate(awardLines.join("\n"), 1024),
+    value: truncateMultiline(awardLines.join("\n"), 900),
   });
 
   return embed;
@@ -105,11 +157,11 @@ function buildReactionsEmbed({ year, reactions }) {
     const emojis = item.topEmojis?.length
       ? ` (${item.topEmojis.map((e) => `${e.emoji} ${e.count}`).join(", ")})`
       : "";
-    const snippet = item.content ? `"${truncate(item.content, 110)}"` : "*(attachment / embed)*";
-    return `**${idx + 1}.** **${item.totalReactions}** reactions${emojis} — **${item.authorName}**\n> ${snippet}\n[Jump to message](${item.jumpUrl})`;
+    const snippet = item.content ? `"${truncateInline(item.content, 110)}"` : "*(attachment / embed)*";
+    return `**${idx + 1}.** **${item.totalReactions}** reactions${emojis} — **${truncateInline(item.authorName, 60)}**\n> ${snippet}\n[Jump to message](${item.jumpUrl})`;
   });
 
-  embed.setDescription(truncate(lines.join("\n\n"), 4096));
+  embed.setDescription(truncateMultiline(lines.join("\n\n"), 1800));
   return embed;
 }
 
@@ -127,16 +179,16 @@ function buildWordsEmbed({ year, wordsAnalysis }) {
 
   embed.addFields({
     name: "🗣️ Top Words",
-    value: truncate(wordText, 1024),
+    value: truncateInline(wordText, 800),
   });
 
   if (topPhrases.length) {
     const phraseText = topPhrases
-      .map((p) => `• "${p.phrase}" (${formatNumber(p.count)})`)
+      .map((p) => `• "${truncateInline(p.phrase, 60)}" (${formatNumber(p.count)})`)
       .join("\n");
     embed.addFields({
       name: "🔁 Recurring Phrases",
-      value: truncate(phraseText, 1024),
+      value: truncateMultiline(phraseText, 800),
     });
   }
 
@@ -148,24 +200,24 @@ function buildWordsEmbed({ year, wordsAnalysis }) {
           ? ` (${formatNumber(hit.totalCount)} server-wide)`
           : "";
       catchphraseLines.push(
-        `• **${hit.topAuthor.name}** posted "${truncate(hit.phrase, 70)}" **${formatNumber(hit.topAuthor.count)}** times${extra}.`
+        `• **${truncateInline(hit.topAuthor.name, 60)}** posted "${truncateInline(hit.phrase, 70)}" **${formatNumber(hit.topAuthor.count)}** times${extra}.`
       );
     }
   }
   for (const auto of (wordsAnalysis?.autoCatchphrases || []).slice(0, 5)) {
     if (catchphraseLines.length >= 6) break;
     catchphraseLines.push(
-      `• **${auto.name}** repeated "${truncate(auto.phrase, 70)}" **${formatNumber(auto.count)}** times.`
+      `• **${truncateInline(auto.name, 60)}** repeated "${truncateInline(auto.phrase, 70)}" **${formatNumber(auto.count)}** times.`
     );
   }
 
   embed.addFields({
     name: "🎯 Catchphrase Counter",
-    value: truncate(
+    value: truncateMultiline(
       catchphraseLines.length
         ? catchphraseLines.join("\n")
         : "No recurring catchphrases stood out yet. Admins can add running jokes with `/wrapped phrase add`.",
-      1024
+      900
     ),
   });
 
@@ -180,11 +232,12 @@ function buildRoastEmbed({ year, roastResult, isPreview }) {
   const topics = roastResult?.topics || [];
   if (topics.length) {
     const topicLines = topics.map(
-      (t, i) => `**${i + 1}. ${truncate(t.title, 70)}**${t.summary ? ` — ${truncate(t.summary, 160)}` : ""}`
+      (t, i) =>
+        `**${i + 1}. ${truncateInline(t.title, 70)}**${t.summary ? ` — ${truncateInline(t.summary, 140)}` : ""}`
     );
     embed.addFields({
       name: "🗂️ Big Topics of the Year",
-      value: truncate(topicLines.join("\n"), 1024),
+      value: truncateMultiline(topicLines.join("\n"), 950),
     });
   }
 
@@ -192,7 +245,7 @@ function buildRoastEmbed({ year, roastResult, isPreview }) {
     roastResult?.roast ||
     roastResult?.fallback ||
     "No roast was generated for this run.";
-  embed.setDescription(truncate(roastBody, 2000));
+  embed.setDescription(truncateMultiline(roastBody, 1400));
 
   embed.setFooter({
     text: isPreview
@@ -212,12 +265,13 @@ function buildWrappedEmbeds({
   roastResult,
   isPreview = false,
 }) {
-  return [
+  const embeds = [
     buildNumbersEmbed({ guildName, year, stats, isPreview }),
     buildReactionsEmbed({ year, reactions }),
     buildWordsEmbed({ year, wordsAnalysis }),
     buildRoastEmbed({ year, roastResult, isPreview }),
   ];
+  return enforceCombinedEmbedLimit(embeds);
 }
 
 async function generateGuildWrapped({
@@ -251,7 +305,7 @@ async function generateGuildWrapped({
       embeds: [
         new EmbedBuilder()
           .setColor(COLORS.numbers)
-          .setTitle(`📊 ${truncate(guild.name || "Server", 80)} Wrapped ${resolvedYear}`)
+          .setTitle(`📊 ${truncateInline(guild.name || "Server", 80)} Wrapped ${resolvedYear}`)
           .setDescription(
             `No archived human messages were found for **${resolvedYear}** in this server yet.\nRun \`/backfill status\` or \`/backfill start\` to archive channel history first.`
           ),
@@ -322,10 +376,15 @@ async function generateGuildWrapped({
 
 export {
   COLORS,
+  MAX_COMBINED_EMBED_CHARS,
   buildNumbersEmbed,
   buildReactionsEmbed,
   buildRoastEmbed,
   buildWordsEmbed,
   buildWrappedEmbeds,
+  embedCharCount,
+  enforceCombinedEmbedLimit,
   generateGuildWrapped,
+  truncateInline,
+  truncateMultiline,
 };

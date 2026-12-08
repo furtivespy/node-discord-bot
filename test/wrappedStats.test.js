@@ -265,12 +265,14 @@ describe("wrappedStats SQLite queries", () => {
 });
 
 describe("wrappedStats words and catchphrase counter", () => {
-  it("normalizes and fuzzy-matches conversational variants", () => {
+  it("normalizes and fuzzy-matches conversational variants without corrupting past-tense 'were'", () => {
     assert.equal(normalizePhrase("Why isn't anyone talking?!"), "why isnt anyone talking");
     assert.equal(
       fuzzyPhraseKey("Why is no one talking?"),
       fuzzyPhraseKey("Why isn't anyone talking")
     );
+    assert.equal(fuzzyPhraseKey("we were playing catan"), "we were playing catan");
+    assert.equal(fuzzyPhraseKey("we're playing catan"), "we are playing catan");
     assert.ok(phrasesFuzzyMatch("Why isn't anyone talking right now??", "why is no one talking"));
     assert.ok(phrasesFuzzyMatch("why is nobody talking today", "why is no one talking"));
     assert.ok(!phrasesFuzzyMatch("let's play catan tonight", "why is no one talking"));
@@ -310,7 +312,11 @@ describe("wrappedStats words and catchphrase counter", () => {
     }
   });
 
-  it("validates, adds, lists, and removes curated phrases", () => {
+  it("validates, adds, lists, and removes curated phrases (rejecting multiline input)", () => {
+    const multiline = addCuratedPhrase([], "line one\nline two");
+    assert.ok(multiline.error);
+    assert.match(multiline.error, /single line/i);
+
     const added = addCuratedPhrase([], "why is no one talking");
     assert.equal(added.added, true);
     assert.deepEqual(added.phrases, ["why is no one talking"]);
@@ -469,6 +475,8 @@ describe("wrappedRoast Gemini topic clustering and roast", () => {
     });
 
     assert.equal(calls.length, 2);
+    assert.equal(calls[0].config.thinkingConfig?.thinkingLevel, "low");
+    assert.equal(calls[1].config.thinkingConfig?.thinkingLevel, "low");
     assert.equal(result.topics.length, 2);
     assert.equal(result.topics[0].title, "Boardgame Nights");
     assert.equal(result.roast, "What a glorious year of boardgames and pizza, meatbags!");

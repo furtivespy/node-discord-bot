@@ -1,7 +1,7 @@
 import SlashCommand from "../../base/SlashCommand.js";
 import { SlashCommandBuilder } from "@discordjs/builders";
 import { ChannelType, MessageFlags, PermissionsBitField } from "discord.js";
-import { isBotAdmin } from "../../modules/guildConfigOverview.js";
+import { isBotAdmin, splitDiscordMessages } from "../../modules/guildConfigOverview.js";
 import { qaUnlockAdminCommandsEnabled } from "../../modules/qaUnlock.js";
 import { generateGuildWrapped } from "../../modules/wrapped.js";
 import {
@@ -38,9 +38,9 @@ function botCanPostInChannel(client, channel) {
   if (!botMember) return true;
   const perms = channel.permissionsFor(botMember);
   if (!perms || typeof perms.has !== "function") return true;
-  const canSend =
-    perms.has(PermissionsBitField.Flags.SendMessages) ||
-    (channel.isThread?.() && perms.has(PermissionsBitField.Flags.SendMessagesInThreads));
+  const canSend = channel.isThread?.()
+    ? perms.has(PermissionsBitField.Flags.SendMessagesInThreads)
+    : perms.has(PermissionsBitField.Flags.SendMessages);
   return canSend && perms.has(PermissionsBitField.Flags.EmbedLinks);
 }
 
@@ -133,10 +133,10 @@ class Wrapped extends SlashCommand {
 
   savePhrases(interaction, phrases) {
     const guildId = interaction.guild.id;
-    const existing = this.client.settings.get(guildId);
-    const base =
-      existing && typeof existing === "object" && !Array.isArray(existing) ? existing : {};
-    this.client.settings.set(guildId, { ...base, wrapped_phrases: phrases });
+    if (!this.client.settings.has(guildId)) {
+      this.client.settings.set(guildId, {});
+    }
+    this.client.settings.set(guildId, phrases, "wrapped_phrases");
   }
 
   async execute(interaction) {
@@ -288,10 +288,18 @@ class Wrapped extends SlashCommand {
           return;
         }
         const lines = list.map((p, i) => `${i + 1}. "${p}"`);
+        const fullText = `Curated Wrapped phrases (${list.length}/${MAX_CURATED_PHRASES}):\n${lines.join("\n")}`;
+        const chunks = splitDiscordMessages(fullText);
         await interaction.reply({
-          content: `Curated Wrapped phrases (${list.length}/${MAX_CURATED_PHRASES}):\n${lines.join("\n")}`,
+          content: chunks[0],
           flags: MessageFlags.Ephemeral,
         });
+        for (const chunk of chunks.slice(1)) {
+          await interaction.followUp({
+            content: chunk,
+            flags: MessageFlags.Ephemeral,
+          });
+        }
         return;
       }
       default:

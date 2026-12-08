@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import sqlite from "better-sqlite3";
 import { PermissionsBitField } from "discord.js";
-import Wrapped from "../slashcommands/util/wrapped.js";
+import Wrapped, { botCanPostInChannel } from "../slashcommands/util/wrapped.js";
+import { buildWrappedEmbeds, embedCharCount } from "../modules/wrapped.js";
 import { assertEphemeral } from "./assertEphemeral.js";
 
 function createTestDb() {
@@ -59,8 +60,10 @@ function mockClient({ dbWrapper, qaUnlock = false } = {}) {
     settings: {
       has: (id) => Boolean(store[id]),
       get: (id) => store[id],
-      set: (id, value) => {
-        store[id] = value;
+      set: (id, value, key) => {
+        if (!store[id]) store[id] = {};
+        if (key) store[id][key] = value;
+        else store[id] = value;
       },
     },
     getSettings: (guild) => store[guild.id] || {},
@@ -270,6 +273,118 @@ describe("/wrapped command", () => {
       assert.match(postIx.replies[1].content, /Jump to post/);
     } finally {
       dbWrapper.cleanup();
+    }
+  });
+
+  it("preserves newlines in multiline embeds and enforces the 6000-char combined embed budget", () => {
+    const embeds = buildWrappedEmbeds({
+      guildName: "Alpha Pub",
+      year: 2026,
+      stats: {
+        totalMessages: 500,
+        busiestDay: { date: "2026-03-14", count: 80 },
+        busiestChannel: { channelId: "c1", count: 300 },
+        quietestMonth: { month: "2026-02", label: "February", count: 12 },
+        peakHour: { hour: 21, label: "9 PM UTC", count: 90 },
+        busiestWeekday: { weekday: 6, label: "Saturday", count: 120 },
+        chattiestPoster: { authorId: "u1", name: "Shane", count: 200 },
+        mostTaggedBender: { authorId: "u2", name: "Will", count: 45 },
+      },
+      reactions: {
+        items: Array.from({ length: 5 }, (_, i) => ({
+          id: `m-${i}`,
+          channelId: "c1",
+          authorName: "Shane",
+          content: `Line one of reaction ${i} `.repeat(10),
+          totalReactions: 20 - i,
+          topEmojis: [{ emoji: "🔥", count: 10 }],
+          jumpUrl: `https://discord.com/channels/g1/c1/m-${i}`,
+        })),
+      },
+      wordsAnalysis: {
+        topWords: [{ word: "pizza", count: 42 }],
+        topPhrases: [
+          { phrase: "boardgame night", count: 10 },
+          { phrase: "pizza time", count: 8 },
+        ],
+        curatedHits: [
+          {
+            phrase: "why is no one talking",
+            totalCount: 14,
+            topAuthor: { name: "Shane", count: 14 },
+          },
+        ],
+        autoCatchphrases: [],
+      },
+      roastResult: {
+        topics: [
+          { title: "Boardgame Nights", summary: "Weekly Catan chaos." },
+          { title: "Pizza Polls", summary: "Debating toppings every Friday." },
+        ],
+        roast: "Paragraph one of the roast.\n\nParagraph two of the roast.",
+      },
+      isPreview: true,
+    });
+
+    const statsField = embeds[0].toJSON().fields[0].value;
+    assert.ok(statsField.includes("\n"), "expected newlines preserved in Server Stats field");
+
+    const reactionsDesc = embeds[1].toJSON().description;
+    assert.ok(reactionsDesc.includes("\n> "), "expected blockquote newlines preserved in Most Reacted");
+    assert.ok(reactionsDesc.includes("\n\n"), "expected blank-line separators between reacted posts");
+
+    const roastDesc = embeds[3].toJSON().description;
+    assert.ok(roastDesc.includes("\n\n"), "expected paragraph break preserved in Roast");
+
+    const totalChars = embeds.reduce((sum, e) => sum + embedCharCount(e), 0);
+    assert.ok(totalChars <= 6000, `expected combined embed chars <= 6000, got ${totalChars}`);
+  });
+
+  it("requires SendMessagesInThreads when posting to a thread channel", () => {
+    const client = mockClient();
+    const threadMissingThreadPerm = {
+      id: "t1",
+      send() {},
+      isThread: () => true,
+      permissionsFor: () => ({
+        has(flag) {
+          return (
+            flag === PermissionsBitField.Flags.SendMessages ||
+            flag === PermissionsBitField.Flags.EmbedLinks
+          );
+        },
+      }),
+    };
+    assert.equal(botCanPostInChannel(client, threadMissingThreadPerm), false);
+
+    const threadWithThreadPerm = {
+      id: "t1",
+      send() {},
+      isThread: () => true,
+      permissionsFor: () => ({
+        has(flag) {
+          return (
+            flag === PermissionsBitField.Flags.SendMessagesInThreads ||
+            flag === PermissionsBitField.Flags.EmbedLinks
+          );
+        },
+      }),
+    };
+    assert.equal(botCanPostInChannel(client, threadWithThreadPerm), true);
+  });
+
+  it("splits /wrapped phrase list into followUp chunks when exceeding 2000 characters", async () => {
+    const client = mockClient();
+    const longPhrases = Array.from({ length: 25 }, (_, i) => `curated phrase number ${i} ${"x".repeat(90)}`);
+    client.settings.set("g1", longPhrases, "wrapped_phrases");
+    const cmd = new Wrapped(client);
+
+    const ix = mockInteraction({ subcommandGroup: "phrase", subcommand: "list" });
+    await cmd.execute(ix);
+    assert.ok(ix.replies.length >= 2, "expected list to split across reply + followUp");
+    for (const r of ix.replies) {
+      assertEphemeral(r);
+      assert.ok(r.content.length <= 2000);
     }
   });
 });

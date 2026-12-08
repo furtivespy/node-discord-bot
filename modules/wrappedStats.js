@@ -151,7 +151,17 @@ function normalizePhrase(text) {
  * talking" map to the same fuzzy key.
  */
 function fuzzyPhraseKey(text) {
-  let s = ` ${normalizePhrase(text)} `;
+  // Expand apostrophe contractions BEFORE stripping punctuation so past-tense
+  // words like "were" are never confused with "we're".
+  const expanded = stripDiscordNoise(text)
+    .toLowerCase()
+    .replace(/\bwe['’]re\b/g, "we are")
+    .replace(/\bi['’]m\b/g, "i am")
+    .replace(/\byou['’]re\b/g, "you are")
+    .replace(/\bthey['’]re\b/g, "they are")
+    .replace(/\bit['’]s\b/g, "it is");
+
+  let s = ` ${normalizePhrase(expanded)} `;
   if (s.trim() === "") return "";
 
   const replacements = [
@@ -172,7 +182,6 @@ function fuzzyPhraseKey(text) {
     [/\bheres\b/g, "here is"],
     [/\byoure\b/g, "you are"],
     [/\btheyre\b/g, "they are"],
-    [/\bwere\b/g, "we are"],
     [/\bim\b/g, "i am"],
     [/\bno one\b/g, "nobody"],
     [/\bnoone\b/g, "nobody"],
@@ -438,7 +447,12 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
   const seen = new Set();
   const candidates = [];
 
-  const starboardRows = sqlite
+  // Reserve at least 25% of slots for high-activity burst posts so a busy
+  // starboard cannot crowd out non-starboard reactions.
+  const reservedBurstSlots = maxCandidates >= 4 ? Math.max(1, Math.floor(maxCandidates * 0.25)) : 0;
+  const starboardInitialCap = Math.max(1, maxCandidates - reservedBurstSlots);
+
+  const allStarboardRows = sqlite
     .prepare(
       `SELECT DISTINCT cm.id, cm.channel_id, cm.author_id, cm.author_name, cm.content, cm.created_at
        FROM starboard s
@@ -449,10 +463,15 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
     )
     .all(startMs, endMs, maxCandidates);
 
-  for (const row of starboardRows) {
+  const overflowStarboard = [];
+  for (const row of allStarboardRows) {
     if (seen.has(row.id)) continue;
-    seen.add(row.id);
-    candidates.push({ ...row, source: "starboard" });
+    if (candidates.length < starboardInitialCap) {
+      seen.add(row.id);
+      candidates.push({ ...row, source: "starboard" });
+    } else {
+      overflowStarboard.push(row);
+    }
   }
 
   const remaining = maxCandidates - candidates.length;
@@ -494,6 +513,14 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
         source: "high_activity",
       });
     }
+  }
+
+  // If high-activity bursts did not fill the remaining budget, top up with overflow starboard rows.
+  for (const row of overflowStarboard) {
+    if (candidates.length >= maxCandidates) break;
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    candidates.push({ ...row, source: "starboard" });
   }
 
   return candidates;
@@ -564,7 +591,8 @@ function analyzeWordsAndCatchphrases(
       }
     }
 
-    // Auto-discovered personal catchphrases: multi-word, concise recurring messages
+    // Auto-discovered personal catchphrases: bucket by exact fuzzyPhraseKey in O(1)
+    // per message, then merge close token variants across top frequent keys below.
     if (tokens.length >= 2 && tokens.length <= 12 && norm.length >= 8 && !TRIVIAL_CATCHPHRASES.has(norm)) {
       const fKey = fuzzyPhraseKey(rawContent);
       if (!fKey || fKey.split(" ").length < 2) continue;
@@ -575,22 +603,7 @@ function analyzeWordsAndCatchphrases(
         authorPhraseBuckets.set(msg.author_id, authorMap);
       }
 
-      // Check if an existing bucket for this author is a fuzzy token match
-      let bucketKey = fKey;
-      if (!authorMap.has(bucketKey)) {
-        const fTokens = fKey.split(" ");
-        if (fTokens.length >= 3) {
-          for (const existingKey of authorMap.keys()) {
-            const eTokens = existingKey.split(" ");
-            if (eTokens.length >= 3 && tokenSetSimilarity(fTokens, eTokens) >= 0.75) {
-              bucketKey = existingKey;
-              break;
-            }
-          }
-        }
-      }
-
-      const bucket = authorMap.get(bucketKey) || {
+      const bucket = authorMap.get(fKey) || {
         count: 0,
         samples: new Map(),
         authorName: msg.author_name,
@@ -598,7 +611,7 @@ function analyzeWordsAndCatchphrases(
       bucket.count += 1;
       bucket.samples.set(norm, (bucket.samples.get(norm) || 0) + 1);
       if (!bucket.authorName && msg.author_name) bucket.authorName = msg.author_name;
-      authorMap.set(bucketKey, bucket);
+      authorMap.set(fKey, bucket);
     }
   }
 
@@ -633,29 +646,66 @@ function analyzeWordsAndCatchphrases(
     })
     .sort((a, b) => b.totalCount - a.totalCount || a.phrase.localeCompare(b.phrase));
 
-  const curatedKeys = new Set(curatedHits.map((h) => h.fuzzyKey));
-
+  const MAX_FUZZY_CANDIDATE_BUCKETS = 50;
   const autoCatchphrases = [];
   for (const [authorId, authorMap] of authorPhraseBuckets.entries()) {
-    let best = null;
-    for (const [fKey, bucket] of authorMap.entries()) {
-      if (bucket.count < minAutoCatchphraseCount) continue;
-      if (curatedKeys.has(fKey)) continue;
-      if (!best || bucket.count > best.count) {
-        let bestSample = fKey;
-        let bestSampleCount = -1;
-        for (const [sample, sCount] of bucket.samples.entries()) {
-          if (sCount > bestSampleCount) {
-            bestSample = sample;
-            bestSampleCount = sCount;
+    // Take only the top-K most frequent exact fuzzy keys per author so fuzzy
+    // merging stays bounded even for prolific posters with 10k+ messages.
+    const rankedBuckets = [...authorMap.entries()]
+      .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
+      .slice(0, MAX_FUZZY_CANDIDATE_BUCKETS);
+
+    const merged = [];
+    for (const [fKey, bucket] of rankedBuckets) {
+      const fTokens = fKey.split(" ");
+      let target = null;
+      if (fTokens.length >= 3) {
+        for (const group of merged) {
+          if (group.tokens.length >= 3 && tokenSetSimilarity(fTokens, group.tokens) >= 0.75) {
+            target = group;
+            break;
           }
         }
+      }
+      if (target) {
+        target.count += bucket.count;
+        for (const [sample, sCount] of bucket.samples.entries()) {
+          target.samples.set(sample, (target.samples.get(sample) || 0) + sCount);
+        }
+        if (!target.authorName && bucket.authorName) target.authorName = bucket.authorName;
+      } else {
+        merged.push({
+          fKey,
+          tokens: fTokens,
+          count: bucket.count,
+          samples: new Map(bucket.samples),
+          authorName: bucket.authorName,
+        });
+      }
+    }
+
+    let best = null;
+    for (const group of merged) {
+      if (group.count < minAutoCatchphraseCount) continue;
+      let bestSample = group.fKey;
+      let bestSampleCount = -1;
+      for (const [sample, sCount] of group.samples.entries()) {
+        if (sCount > bestSampleCount) {
+          bestSample = sample;
+          bestSampleCount = sCount;
+        }
+      }
+      const overlapsCurated = curatedHits.some(
+        (hit) => hit.fuzzyKey === group.fKey || phrasesFuzzyMatch(bestSample, hit.phrase)
+      );
+      if (overlapsCurated) continue;
+      if (!best || group.count > best.count) {
         best = {
           authorId,
-          name: resolveDisplayName(authorId, bucket.authorName, peopleMap, guildMembersCache),
+          name: resolveDisplayName(authorId, group.authorName, peopleMap, guildMembersCache),
           phrase: bestSample,
-          fuzzyKey: fKey,
-          count: bucket.count,
+          fuzzyKey: group.fKey,
+          count: group.count,
         };
       }
     }
@@ -746,13 +796,14 @@ function listCuratedPhrases(settings) {
 }
 
 function validateCuratedPhrase(rawPhrase) {
-  const trimmed = String(rawPhrase || "").replace(/\s+/g, " ").trim();
+  const raw = String(rawPhrase || "");
+  if (/[\n\r]/.test(raw)) {
+    return { error: "Phrase must be a single line." };
+  }
+  const trimmed = raw.replace(/\s+/g, " ").trim();
   if (!trimmed) return { error: "Phrase cannot be empty." };
   if (trimmed.length > MAX_PHRASE_LENGTH) {
     return { error: `Phrase must be ${MAX_PHRASE_LENGTH} characters or fewer.` };
-  }
-  if (/[\n\r]/.test(trimmed)) {
-    return { error: "Phrase must be a single line." };
   }
   if (!normalizePhrase(trimmed)) {
     return { error: "Phrase must include at least one letter or number." };

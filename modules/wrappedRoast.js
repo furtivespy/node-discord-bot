@@ -1,91 +1,18 @@
 /**
  * Gemini topic clustering + personality-aware year-end roast for Bender Wrapped (FUR-339).
  */
-import { HarmBlockThreshold, HarmCategory, Type } from "@google/genai";
-import { GEMINI_CHAT_MODEL } from "./geminiai.js";
+import { Type } from "@google/genai";
 import { scrubErrorMessage } from "./contextPacks.js";
-import personalityAnxiousPhilosopher from "./prompt_components/personality_anxious_philosopher.js";
-import personalityBender from "./prompt_components/personality_bender.js";
-import personalityChicagoPope from "./prompt_components/personality_chicago_pope.js";
-import personalityDetective from "./prompt_components/personality_detective.js";
-import personalityDwarfCraftsman from "./prompt_components/personality_dwarf_craftsman.js";
-import personalityEducatorJoy from "./prompt_components/personality_educator_joy.js";
-import personalityOracleSigh from "./prompt_components/personality_oracle_sigh.js";
-import personalityPirateQm from "./prompt_components/personality_pirate_qm.js";
-import personalityShakespeare from "./prompt_components/personality_shakespeare.js";
-import personalityShipComputer from "./prompt_components/personality_ship_computer.js";
-import personalityZenmasterNj from "./prompt_components/personality_zenmaster_nj.js";
+import {
+  GEMINI_CHAT_MODEL,
+  extractVisibleText,
+  getChatSafetySettings,
+  getPersonalityPrompt,
+} from "./geminiai.js";
 import roleFrame from "./prompt_components/role_frame.js";
 
-const MAX_ROAST_CHARS = 1500;
+const MAX_ROAST_CHARS = 1400;
 const MAX_TOPICS = 5;
-
-function getPersonalityPrompt(selectedPersonalityKey = "bender", guildName = "this server") {
-  switch (selectedPersonalityKey) {
-    case "detective":
-      return personalityDetective;
-    case "zenmaster_nj":
-      return personalityZenmasterNj;
-    case "dwarf_craftsman":
-      return personalityDwarfCraftsman;
-    case "ship_computer":
-      return personalityShipComputer(guildName);
-    case "educator_joy":
-      return personalityEducatorJoy;
-    case "oracle_sigh":
-      return personalityOracleSigh;
-    case "shakespeare":
-      return personalityShakespeare;
-    case "pirate_qm":
-      return personalityPirateQm(guildName);
-    case "anxious_philosopher":
-      return personalityAnxiousPhilosopher;
-    case "chicago_pope":
-      return personalityChicagoPope;
-    case "bender":
-    default:
-      return personalityBender;
-  }
-}
-
-function safetySettings() {
-  return [
-    {
-      category: HarmCategory.HARM_CATEGORY_HARASSMENT,
-      threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
-    },
-    {
-      category: HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-      threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
-    },
-    {
-      category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-      threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
-    },
-    {
-      category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
-      threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
-    },
-  ];
-}
-
-function extractVisibleText(result) {
-  const parts =
-    result?.candidates?.[0]?.content?.parts ||
-    result?.response?.candidates?.[0]?.content?.parts;
-  if (Array.isArray(parts) && parts.length > 0) {
-    const visible = parts
-      .filter((part) => part && !part.thought && typeof part.text === "string" && part.text.trim())
-      .map((part) => part.text.trim())
-      .join("\n")
-      .trim();
-    if (visible) return visible;
-  }
-  if (typeof result?.text === "string" && result.text.trim()) {
-    return result.text.trim();
-  }
-  return "";
-}
 
 function parseTopicsJson(rawText) {
   if (!rawText) return [];
@@ -170,6 +97,7 @@ async function generateWrappedTopicsAndRoast({
     };
   }
 
+  const safetySettings = getChatSafetySettings();
   let topics = [];
   const sampleText = formatSamplesForPrompt(monthlySamples);
   if (sampleText) {
@@ -194,7 +122,8 @@ async function generateWrappedTopicsAndRoast({
           },
         ],
         config: {
-          maxOutputTokens: 700,
+          maxOutputTokens: 1024,
+          thinkingConfig: { thinkingLevel: "low" },
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -213,10 +142,10 @@ async function generateWrappedTopicsAndRoast({
             },
             required: ["topics"],
           },
-          safetySettings: safetySettings(),
+          safetySettings,
         },
       });
-      topics = parseTopicsJson(extractVisibleText(topicResult));
+      topics = parseTopicsJson(extractVisibleText(topicResult, ""));
     } catch (error) {
       logger?.log?.(`wrapped topics failed (${scrubErrorMessage(error)})`, "warn");
     }
@@ -256,14 +185,15 @@ async function generateWrappedTopicsAndRoast({
         },
       ],
       config: {
-        maxOutputTokens: 900,
-        safetySettings: safetySettings(),
+        maxOutputTokens: 1500,
+        thinkingConfig: { thinkingLevel: "low" },
+        safetySettings,
         systemInstruction,
       },
     });
-    const text = extractVisibleText(roastResult);
+    const text = extractVisibleText(roastResult, "\n");
     if (text) {
-      roast = text.length > MAX_ROAST_CHARS ? `${text.slice(0, MAX_ROAST_CHARS - 1)}…` : text;
+      roast = text.length > MAX_ROAST_CHARS ? `${text.slice(0, MAX_ROAST_CHARS - 1).trimEnd()}…` : text;
     } else {
       fallback = "Bender had nothing printable to say about this year. Try running `/wrapped preview` again.";
     }
