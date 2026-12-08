@@ -1,0 +1,173 @@
+/**
+ * Runtime Discord reaction fetcher for Bender Wrapped (FUR-339).
+ *
+ * Reaction counts are not persisted in SQLite. This module fetches reaction
+ * counts politely from Discord for a bounded candidate set (starboard +
+ * high-activity messages) and caches results ONLY for the duration of a single
+ * Wrapped run.
+ */
+import { resolveDisplayName } from "./wrappedStats.js";
+
+const DEFAULT_MAX_FETCHES = 40;
+const DEFAULT_DELAY_MS = 100;
+const DEFAULT_TOP_LIMIT = 5;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function summarizeMessageReactions(discordMessage) {
+  const reactions = discordMessage?.reactions?.cache;
+  if (!reactions || typeof reactions.values !== "function") {
+    return { totalReactions: 0, topEmojis: [] };
+  }
+  let totalReactions = 0;
+  const breakdown = [];
+  for (const reaction of reactions.values()) {
+    const count = Number(reaction?.count || 0);
+    if (count <= 0) continue;
+    totalReactions += count;
+    const emoji = reaction.emoji;
+    const display = emoji?.id
+      ? `<${emoji.animated ? "a" : ""}:${emoji.name || "emoji"}:${emoji.id}>`
+      : emoji?.name || "⭐";
+    breakdown.push({ emoji: display, count });
+  }
+  breakdown.sort((a, b) => b.count - a.count);
+  return { totalReactions, topEmojis: breakdown.slice(0, 3) };
+}
+
+function buildJumpUrl(guildId, channelId, messageId) {
+  return `https://discord.com/channels/${guildId}/${channelId}/${messageId}`;
+}
+
+async function resolveChannel(guild, channelId, channelCache) {
+  if (channelCache.has(channelId)) return channelCache.get(channelId);
+  let channel = guild?.channels?.cache?.get?.(channelId) || null;
+  if (!channel && typeof guild?.channels?.fetch === "function") {
+    try {
+      channel = await guild.channels.fetch(channelId);
+    } catch {
+      channel = null;
+    }
+  }
+  channelCache.set(channelId, channel);
+  return channel;
+}
+
+/**
+ * Fetch reaction counts for candidate messages within a single Wrapped run.
+ * Never persists results across runs.
+ */
+async function fetchTopReactedMessages({
+  guild,
+  candidates = [],
+  peopleMap = new Map(),
+  limit = DEFAULT_TOP_LIMIT,
+  maxFetches = DEFAULT_MAX_FETCHES,
+  delayMs = DEFAULT_DELAY_MS,
+  logger = null,
+} = {}) {
+  const runMessageCache = new Map();
+  const runChannelCache = new Map();
+  const deduped = [];
+  const seen = new Set();
+
+  for (const candidate of candidates) {
+    if (!candidate?.id || !candidate?.channel_id) continue;
+    if (seen.has(candidate.id)) continue;
+    seen.add(candidate.id);
+    deduped.push(candidate);
+    if (deduped.length >= maxFetches) break;
+  }
+
+  const scored = [];
+  let fetchedCount = 0;
+  let rateLimitHits = 0;
+
+  for (let i = 0; i < deduped.length; i += 1) {
+    const candidate = deduped[i];
+    if (runMessageCache.has(candidate.id)) continue;
+
+    const channel = await resolveChannel(guild, candidate.channel_id, runChannelCache);
+    if (!channel || typeof channel?.messages?.fetch !== "function") {
+      runMessageCache.set(candidate.id, null);
+      continue;
+    }
+
+    if (fetchedCount > 0 && delayMs > 0) {
+      await sleep(delayMs);
+    }
+
+    let discordMessage = null;
+    try {
+      discordMessage = await channel.messages.fetch(candidate.id);
+      fetchedCount += 1;
+    } catch (error) {
+      fetchedCount += 1;
+      const status = error?.status ?? error?.httpStatus ?? error?.code;
+      // 403/404 / Unknown Message (10008) / Missing Access (50001) are expected for deleted/private posts.
+      if (status === 429) {
+        rateLimitHits += 1;
+        if (rateLimitHits >= 2) {
+          logger?.log?.(`wrapped reactions: hit Discord rate limit (stopping early after ${fetchedCount} fetches)`, "warn");
+          break;
+        }
+        logger?.log?.(`wrapped reactions: hit Discord rate limit (backing off after ${fetchedCount} fetches)`, "warn");
+        if (delayMs > 0) await sleep(Math.max(delayMs * 5, 1000));
+        continue;
+      }
+      if (status !== 404 && status !== 403 && status !== 10008 && status !== 50001 && status !== 50013) {
+        logger?.log?.(`wrapped reactions: failed to fetch ${candidate.id} (${error?.message || error})`, "warn");
+      }
+      runMessageCache.set(candidate.id, null);
+      continue;
+    }
+
+    runMessageCache.set(candidate.id, discordMessage);
+    if (!discordMessage) continue;
+
+    const { totalReactions, topEmojis } = summarizeMessageReactions(discordMessage);
+    if (totalReactions <= 0) continue;
+
+    const authorId = candidate.author_id || discordMessage.author?.id;
+    const authorName = resolveDisplayName(
+      authorId,
+      candidate.author_name || discordMessage.author?.globalName || discordMessage.author?.username,
+      peopleMap,
+      guild?.members?.cache
+    );
+    const content = String(discordMessage.content || candidate.content || "").trim();
+    const jumpUrl =
+      discordMessage.url || buildJumpUrl(guild?.id || "0", candidate.channel_id, candidate.id);
+
+    scored.push({
+      id: candidate.id,
+      channelId: candidate.channel_id,
+      authorId,
+      authorName,
+      content,
+      totalReactions,
+      topEmojis,
+      jumpUrl,
+      createdAt: candidate.created_at || discordMessage.createdTimestamp || 0,
+    });
+  }
+
+  scored.sort((a, b) => b.totalReactions - a.totalReactions || b.createdAt - a.createdAt);
+
+  return {
+    items: scored.slice(0, limit),
+    fetchedCount,
+    candidateCount: deduped.length,
+  };
+}
+
+export {
+  DEFAULT_DELAY_MS,
+  DEFAULT_MAX_FETCHES,
+  DEFAULT_TOP_LIMIT,
+  buildJumpUrl,
+  fetchTopReactedMessages,
+  summarizeMessageReactions,
+};

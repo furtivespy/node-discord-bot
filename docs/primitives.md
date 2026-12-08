@@ -60,7 +60,7 @@ BoardGameGeek XML search/details, Open Library books, Urban Dictionary, Wikipedi
 
 ## Release, CI & merge gate
 
-GitHub Actions tests + lint, SemVer tag/release workflow, Dockerfile & Fly config, and the `ship-pr` merge-risk gate.
+GitHub Actions tests + lint, SemVer tag/release workflow, automated Fly.io deploy (`deploy.yml`), Dockerfile & Fly config, and the `ship-pr` merge-risk gate.
 
 - Code: `.github/workflows/`, `.github/ship-pr.json`, `Dockerfile`, `fly.toml`, `scripts/pr-risk.js`, `docs/merge-policy.md`, `docs/runbooks/rollback.md`
 - ADRs: [0003](adr/0003-agent-defaults-to-no.md)

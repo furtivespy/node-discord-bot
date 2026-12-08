@@ -39,6 +39,70 @@ function isVisibleTextPart(part) {
   return part && !part.thought && typeof part.text === "string" && part.text.trim() !== "";
 }
 
+function getChatSafetySettings() {
+  return [
+    {
+      category: HarmCategory.HARM_CATEGORY_HARASSMENT,
+      threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
+    },
+    {
+      category: HarmCategory.HARM_CATEGORY_HATE_SPEECH,
+      threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
+    },
+    {
+      category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+      threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
+    },
+    {
+      category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+      threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
+    },
+  ];
+}
+
+function getPersonalityPrompt(selectedPersonalityKey = "bender", guildName = "Default Guild") {
+  switch (selectedPersonalityKey) {
+    case "detective":
+      return personalityDetective;
+    case "zenmaster_nj":
+      return personalityZenmasterNj;
+    case "dwarf_craftsman":
+      return personalityDwarfCraftsman;
+    case "ship_computer":
+      return personalityShipComputer(guildName || "Default Guild");
+    case "educator_joy":
+      return personalityEducatorJoy;
+    case "oracle_sigh":
+      return personalityOracleSigh;
+    case "shakespeare":
+      return personalityShakespeare;
+    case "pirate_qm":
+      return personalityPirateQm(guildName || "Default Guild");
+    case "anxious_philosopher":
+      return personalityAnxiousPhilosopher;
+    case "chicago_pope":
+      return personalityChicagoPope;
+    case "bender":
+    default:
+      return personalityBender;
+  }
+}
+
+function extractVisibleText(result, separator = "") {
+  const parts =
+    result?.candidates?.[0]?.content?.parts ||
+    result?.response?.candidates?.[0]?.content?.parts;
+  if (Array.isArray(parts) && parts.length > 0) {
+    return parts
+      .filter(isVisibleTextPart)
+      .map((part) => part.text.trim())
+      .join(separator)
+      .trim();
+  }
+  if (typeof result?.text === "string" && result.text.trim()) return result.text.trim();
+  return "";
+}
+
 function cloneGoogleSearchTools() {
   return [{ googleSearch: {} }];
 }
@@ -168,24 +232,7 @@ class GeminiAI {
     }
 
     chatSafetySettings() {
-      return [
-        {
-          category: HarmCategory.HARM_CATEGORY_HARASSMENT,
-          threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
-        },
-        {
-          category: HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-          threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
-        },
-        {
-          category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-          threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
-        },
-        {
-          category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
-          threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
-        },
-      ];
+      return getChatSafetySettings();
     }
 
     fileSearchReady(message) {
@@ -376,13 +423,7 @@ class GeminiAI {
     }
 
     routerResponseText(result) {
-      const parts = result?.candidates?.[0]?.content?.parts
-        || result?.response?.candidates?.[0]?.content?.parts;
-      if (Array.isArray(parts) && parts.length > 0) {
-        return parts.filter(isVisibleTextPart).map((part) => part.text.trim()).join("").trim();
-      }
-      if (typeof result?.text === "string" && result.text.trim()) return result.text.trim();
-      return "";
+      return extractVisibleText(result, "");
     }
 
     routerResponsePreview(result) {
@@ -428,47 +469,8 @@ class GeminiAI {
       const botname = snapshot.botname;
       const clientId = snapshot.clientId;
 
-      // New block for loading personality based on ai_selected_personality setting
       const selectedPersonalityKey = snapshot.settings?.ai_selected_personality || "bender";
-      let personality;
-
-      switch (selectedPersonalityKey) {
-        case "detective":
-          personality = personalityDetective;
-          break;
-        case "zenmaster_nj":
-          personality = personalityZenmasterNj;
-          break;
-        case "dwarf_craftsman":
-          personality = personalityDwarfCraftsman;
-          break;
-        case "ship_computer":
-          personality = personalityShipComputer(snapshot.guildName || "Default Guild"); // Added a fallback for guild name
-          break;
-        case "educator_joy":
-          personality = personalityEducatorJoy;
-          break;
-        case "oracle_sigh":
-          personality = personalityOracleSigh;
-          break;
-        case "shakespeare": // New case
-          personality = personalityShakespeare;
-          break;
-        case "pirate_qm": // New case
-          personality = personalityPirateQm(snapshot.guildName || "Default Guild");
-          break;
-        case "anxious_philosopher": // New case
-          personality = personalityAnxiousPhilosopher;
-          break;
-        case "chicago_pope": // New case
-          personality = personalityChicagoPope;
-          break;
-        case "bender":
-        default: // Fallback to bender if key is invalid or explicitly bender
-          personality = personalityBender;
-          break;
-      }
-      // End of new block
+      const personality = getPersonalityPrompt(selectedPersonalityKey, snapshot.guildName || "Default Guild");
       const personalityConfig = resolvePersonalityConfig(snapshot.settings);
       const toneBlock = buildTonePromptBlock(personalityConfig);
       const identity = identityTemplate(botname, clientId, snapshot.peopleRoster);
@@ -857,6 +859,9 @@ export {
   GEMINI_CHAT_MODEL,
   GEMINI_IMAGE_MODEL,
   createGeminiAI,
+  extractVisibleText,
+  getChatSafetySettings,
   getConfiguredGeminiModels,
+  getPersonalityPrompt,
   historyWindowFromFetch,
 };
