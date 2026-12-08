@@ -17,7 +17,7 @@ Beyond tests, `npm run control` lets you inspect and exercise slash commands loc
 - Filing friction (repo papercuts) in Linear: [.agents/skills/friction-log/SKILL.md](.agents/skills/friction-log/SKILL.md)
 - Scheduled cleanup agents and their prompts: [docs/cleanup-automations.md](docs/cleanup-automations.md)
 - Decisions to read before proposing big changes: [docs/adr/](docs/adr/)
-- Deploying and rolling back a release: [docs/runbooks/rollback.md](docs/runbooks/rollback.md)
+- Deploying and rolling back a release: [docs/runbooks/rollback.md](docs/runbooks/rollback.md) (merges to `master` auto-deploy to Fly.io via `.github/workflows/deploy.yml` after `Tests` pass; reverting a PR redeploys automatically, with manual `fly deploy` and Fly image rollback as fallbacks)
 
 ## Linear
 

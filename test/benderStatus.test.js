@@ -7,6 +7,7 @@ import {
   formatBenderStatusEmbed,
   isBenderOwner,
   pingGemini,
+  readDeployedCommit,
   readInstalledPackageVersion,
   resolveOwnerUserId,
 } from "../modules/benderStatus.js";
@@ -253,6 +254,40 @@ describe("benderStatus runtime version & embed formatting", () => {
   it("reads the actually installed @google/genai version at runtime", () => {
     const installed = readInstalledPackageVersion("@google/genai");
     assert.match(installed, /^\d+\.\d+\.\d+/);
+  });
+
+  it("reads GIT_SHA from env, shortens 40-char SHAs, and falls back when empty", () => {
+    assert.equal(
+      readDeployedCommit({
+        env: { GIT_SHA: "0123456789abcdef0123456789abcdef01234567" },
+        execGit: () => "fallback",
+      }),
+      "0123456"
+    );
+    assert.equal(
+      readDeployedCommit({
+        env: { GIT_SHA: "", FLY_IMAGE_REF: "registry.fly.io/bender-bot:deployment-01JABC" },
+        execGit: () => "fallback",
+      }),
+      "deployment-01JABC"
+    );
+    assert.equal(
+      readDeployedCommit({
+        env: { GIT_SHA: "   " },
+        execGit: () => "deadbee",
+      }),
+      "deadbee"
+    );
+  });
+
+  it("includes the deployed GIT_SHA in the /bender status embed", async () => {
+    const snapshot = await collectBenderStatus(mockClient({ ownerId: "owner-1" }), {
+      ping: false,
+      env: { GIT_SHA: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678" },
+    });
+    assert.equal(snapshot.runtime.commit, "a1b2c3d");
+    const text = embedText(formatBenderStatusEmbed(snapshot));
+    assert.match(text, /Deploy: .*`a1b2c3d`/);
   });
 
   it("formats version, commit, and runtime fields without any smoke-test field", () => {
