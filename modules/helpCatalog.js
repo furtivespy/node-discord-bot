@@ -108,11 +108,18 @@ function commandIsAdmin(cmd) {
   const perms = commandJson(cmd).default_member_permissions;
   if (perms == null || perms === "0") return false;
   try {
-    const bitfield = new PermissionsBitField(perms);
-    return (
-      bitfield.has(PermissionsBitField.Flags.Administrator) ||
-      bitfield.has(PermissionsBitField.Flags.ManageGuild)
-    );
+    return new PermissionsBitField(perms).has(PermissionsBitField.Flags.Administrator);
+  } catch {
+    return false;
+  }
+}
+
+function commandRequiresManageGuild(cmd) {
+  if (commandIsAdmin(cmd)) return false;
+  const perms = commandJson(cmd).default_member_permissions;
+  if (perms == null || perms === "0") return false;
+  try {
+    return new PermissionsBitField(perms).has(PermissionsBitField.Flags.ManageGuild);
   } catch {
     return false;
   }
@@ -125,11 +132,15 @@ function commandAllowsDm(cmd) {
 function viewerFromInteraction(interaction, client) {
   const ownerId = client?.config?.botOwnerId;
   let isAdmin = qaUnlockAdminCommandsEnabled(client);
+  let canManageGuild = isAdmin;
   if (!isAdmin) {
     try {
       isAdmin = Boolean(interaction.memberPermissions?.has(PermissionsBitField.Flags.Administrator));
+      canManageGuild =
+        isAdmin || Boolean(interaction.memberPermissions?.has(PermissionsBitField.Flags.ManageGuild));
     } catch {
       isAdmin = false;
+      canManageGuild = false;
     }
   }
   let commandIds = {};
@@ -148,6 +159,7 @@ function viewerFromInteraction(interaction, client) {
     inGuild: Boolean(interaction.guild),
     nsfwChannel: Boolean(interaction.channel?.nsfw),
     isAdmin,
+    canManageGuild,
     isOwner: Boolean(ownerId) && ownerId === interaction.user.id,
     commandIds,
     features,
@@ -159,6 +171,7 @@ function listHelpCommands(slashcommands, viewer = {}) {
     inGuild = true,
     nsfwChannel = false,
     isAdmin = false,
+    canManageGuild = false,
     isOwner = false,
   } = viewer;
   const commands = [];
@@ -168,6 +181,7 @@ function listHelpCommands(slashcommands, viewer = {}) {
     if (cmd.conf?.hidden && !isOwner) continue;
     if (commandIsNsfw(cmd) && !nsfwChannel && !isOwner) continue;
     if (commandIsAdmin(cmd) && !isAdmin && !isOwner) continue;
+    if (commandRequiresManageGuild(cmd) && !canManageGuild && !isAdmin && !isOwner) continue;
     if (!inGuild && !commandAllowsDm(cmd)) continue;
     commands.push(cmd);
   }

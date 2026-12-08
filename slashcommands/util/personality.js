@@ -268,7 +268,8 @@ class Personality extends SlashCommand {
     const rawGuild = this.client.settings.get(guildId) || {};
     const hadChanges =
       Object.prototype.hasOwnProperty.call(rawGuild, LEGACY_PERSONALITY_KEY) ||
-      Object.prototype.hasOwnProperty.call(rawGuild, SETTINGS_KEY);
+      Object.prototype.hasOwnProperty.call(rawGuild, SETTINGS_KEY) ||
+      Object.prototype.hasOwnProperty.call(rawGuild, "randRspPct");
 
     if (hadChanges) {
       if (Object.prototype.hasOwnProperty.call(rawGuild, LEGACY_PERSONALITY_KEY)) {
@@ -276,6 +277,9 @@ class Personality extends SlashCommand {
       }
       if (Object.prototype.hasOwnProperty.call(rawGuild, SETTINGS_KEY)) {
         this.client.settings.delete(guildId, SETTINGS_KEY);
+      }
+      if (Object.prototype.hasOwnProperty.call(rawGuild, "randRspPct")) {
+        this.client.settings.delete(guildId, "randRspPct");
       }
       await interaction.reply({
         content:
@@ -311,6 +315,9 @@ class Personality extends SlashCommand {
       }
       return current;
     });
+    if (parsed.storageKey === "unprompted_chance") {
+      this.client.settings.set(interaction.guild.id, parsed.value, "randRspPct");
+    }
 
     await interaction.reply({
       content: `Updated **${parsed.label}** to **${parsed.display}**.`,

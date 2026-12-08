@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import klaw from "klaw";
-import { Collection } from "discord.js";
+import { Collection, PermissionsBitField } from "discord.js";
 import {
   listHelpCommands,
   resolveHelpView,
   formatCommandDetails,
   helpContainsPrefixDocs,
   categoryIdFor,
+  viewerFromInteraction,
   OVERVIEW_ID,
 } from "../modules/helpCatalog.js";
 
@@ -345,5 +346,27 @@ describe("help catalog", () => {
     assert.ok(text.includes("/wiki"));
     assert.ok(text.includes("/prompt"));
     assert.ok(view.embed.footer.text.includes("Live slash commands only"));
+  });
+
+  it("shows ManageGuild commands (/personality, /setpersonality) to ManageGuild viewers without exposing Administrator-only commands", () => {
+    const manageGuildViewer = viewerFromInteraction(
+      {
+        guild: { id: "g1" },
+        channel: { nsfw: false },
+        user: { id: "mod-1" },
+        memberPermissions: new PermissionsBitField([PermissionsBitField.Flags.ManageGuild]),
+      },
+      { config: {} }
+    );
+    assert.equal(manageGuildViewer.isAdmin, false);
+    assert.equal(manageGuildViewer.canManageGuild, true);
+    const names = listHelpCommands(slashcommands, manageGuildViewer).map((c) => c.help.name);
+    assert.ok(names.includes("personality"));
+    assert.ok(names.includes("setpersonality"));
+    assert.ok(!names.includes("config"));
+    assert.ok(!names.includes("context"));
+
+    const detail = resolveHelpView(slashcommands, manageGuildViewer, { commandName: "personality" });
+    assert.ok(embedText(detail.embed).includes("/personality"));
   });
 });

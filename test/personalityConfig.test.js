@@ -483,6 +483,7 @@ describe("/personality slash command", () => {
     const tuneChance = makeInteraction({ subcommand: "tune", strings: { knob: "unprompted_chance", value: "15" } });
     await cmd.execute(tuneChance);
     assert.match(tuneChance.replies[0].content, /15%/);
+    assert.equal(client.settings.get("g1").randRspPct, 15);
 
     // channels add & list
     const addChan = makeInteraction({
