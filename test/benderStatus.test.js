@@ -1,8 +1,5 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { PermissionsBitField } from "discord.js";
 import Bender from "../slashcommands/util/bender.js";
 import {
@@ -10,10 +7,8 @@ import {
   formatBenderStatusEmbed,
   isBenderOwner,
   pingGemini,
-  readGeminiSmokeResult,
   readInstalledPackageVersion,
   resolveOwnerUserId,
-  writeGeminiSmokeResult,
 } from "../modules/benderStatus.js";
 import { GEMINI_CHAT_MODEL, GEMINI_IMAGE_MODEL } from "../modules/geminiai.js";
 import { assertEphemeral } from "./assertEphemeral.js";
@@ -202,6 +197,7 @@ describe("/bender status command", () => {
     assert.match(text, new RegExp(process.version.replace(".", "\\.")));
     assert.match(text, /Servers: 2/);
     assert.match(text, /pass/i);
+    assert.doesNotMatch(text, /smoke/i);
     assert.ok(!text.includes(client.config.geminiKey), "must not leak geminiKey");
     assert.ok(!text.includes(client.config.token), "must not leak bot token");
   });
@@ -223,12 +219,11 @@ describe("/bender status command", () => {
     const failSnapshot = await collectBenderStatus(errorClient, {
       ping: true,
       timeoutMs: 100,
-      smokeFilePath: path.join(os.tmpdir(), "nonexistent-smoke-result-fur-314.json"),
     });
     assert.equal(failSnapshot.geminiPing.status, "fail");
     const text = embedText(formatBenderStatusEmbed(failSnapshot));
     assert.match(text, /fail/i);
-    assert.match(text, /no smoke test recorded/i);
+    assert.doesNotMatch(text, /smoke/i);
     assert.ok(!text.includes("AIzaSySecretKey1234567890abcdef"), "must redact API key from ping error");
     assert.ok(!text.includes("secret-tok"), "must redact Bearer token from ping error");
   });
@@ -254,47 +249,27 @@ describe("/bender status command", () => {
   });
 });
 
-describe("benderStatus runtime version & smoke test hook", () => {
+describe("benderStatus runtime version & embed formatting", () => {
   it("reads the actually installed @google/genai version at runtime", () => {
     const installed = readInstalledPackageVersion("@google/genai");
     assert.match(installed, /^\d+\.\d+\.\d+/);
   });
 
-  it("shows 'no smoke test recorded' when missing and reads/formats recorded smoke results", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bender-smoke-"));
-    const smokeFile = path.join(tmpDir, "gemini-smoke-result.json");
-    try {
-      assert.equal(readGeminiSmokeResult({ filePath: smokeFile }), null);
-
-      writeGeminiSmokeResult(
-        {
-          ok: true,
-          timestamp: "2026-11-30T15:00:00.000Z",
-          model: GEMINI_CHAT_MODEL,
-          latencyMs: 245,
-          detail: "chat + grounding ok",
-        },
-        { filePath: smokeFile }
-      );
-      const parsed = readGeminiSmokeResult({ filePath: smokeFile });
-      assert.equal(parsed?.ok, true);
-      assert.equal(parsed?.latencyMs, 245);
-      assert.equal(parsed?.model, GEMINI_CHAT_MODEL);
-
-      const snapshot = {
-        models: { chat: GEMINI_CHAT_MODEL, image: GEMINI_IMAGE_MODEL },
-        versions: { genai: "3.6.1", discordJs: "14.28.0", node: process.version },
-        runtime: { uptimeMs: 65_000, readyAtMs: null, version: "1.0.0", commit: "abc1234", serverCount: 3 },
-        smokeTest: parsed,
-        geminiPing: { status: "skipped", reason: "disabled by option", model: GEMINI_CHAT_MODEL },
-      };
-      const text = embedText(formatBenderStatusEmbed(snapshot));
-      assert.match(text, /✅ pass/);
-      assert.match(text, /245ms/);
-      assert.match(text, /chat \+ grounding ok/);
-      assert.match(text, /v1\.0\.0 \(`abc1234`\)/);
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
+  it("formats version, commit, and runtime fields without any smoke-test field", () => {
+    const snapshot = {
+      models: { chat: GEMINI_CHAT_MODEL, image: GEMINI_IMAGE_MODEL },
+      versions: { genai: "3.6.1", discordJs: "14.28.0", node: process.version },
+      runtime: { uptimeMs: 65_000, readyAtMs: null, version: "1.0.0", commit: "abc1234", serverCount: 3 },
+      geminiPing: { status: "skipped", reason: "disabled by option", model: GEMINI_CHAT_MODEL },
+    };
+    const embed = formatBenderStatusEmbed(snapshot);
+    const json = embed.toJSON();
+    assert.deepEqual(
+      json.fields.map((f) => f.name),
+      ["Gemini models", "Runtime versions", "Bot & deploy", "Live Gemini ping"]
+    );
+    const text = embedText(embed);
+    assert.match(text, /v1\.0\.0 \(`abc1234`\)/);
+    assert.doesNotMatch(text, /smoke/i);
   });
 });

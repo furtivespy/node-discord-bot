@@ -2,8 +2,8 @@
  * Owner-only runtime status snapshot & formatter for `/bender status` (FUR-314).
  *
  * Shows configured Gemini models, runtime SDK/Node versions, bot uptime,
- * deployed commit/version, server count, last recorded Gemini smoke test
- * result, and an optional bounded live Gemini ping.
+ * deployed commit/version, server count, and an optional bounded live
+ * Gemini ping.
  *
  * Security invariants:
  *   - Restricted strictly to the bot owner (OWNER_USER_ID env var,
@@ -152,89 +152,6 @@ function readDeployedCommit({ env = process.env, execGit } = {}) {
   return cachedGitCommit;
 }
 
-/**
- * File hook path for the shared Gemini smoke test result.
- * A future smoke script can write JSON directly here or call `writeGeminiSmokeResult()`.
- */
-function defaultSmokeResultPath(env = process.env) {
-  const override = nonEmptyString(env?.GEMINI_SMOKE_RESULT_PATH);
-  if (override) return override;
-  return env?.IS_ON_FLY
-    ? "/data/gemini-smoke-result.json"
-    : path.resolve(ROOT, "data", "gemini-smoke-result.json");
-}
-
-function parseTimestampMs(value) {
-  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-    return value;
-  }
-  if (typeof value === "string" && value.trim()) {
-    const asNum = Number(value.trim());
-    if (Number.isFinite(asNum) && asNum > 0) return asNum;
-    const parsed = Date.parse(value.trim());
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  return null;
-}
-
-function normalizeSmokeResult(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  let ok = null;
-  if (typeof raw.ok === "boolean") ok = raw.ok;
-  else if (typeof raw.passed === "boolean") ok = raw.passed;
-  else if (typeof raw.status === "string") {
-    const s = raw.status.trim().toLowerCase();
-    if (s === "pass" || s === "passed" || s === "ok") ok = true;
-    else if (s === "fail" || s === "failed" || s === "error") ok = false;
-  }
-  if (ok === null) return null;
-
-  const timestampMs = parseTimestampMs(raw.timestamp ?? raw.at ?? raw.recordedAt);
-  const model = nonEmptyString(raw.model);
-  const latencyRaw = raw.latencyMs ?? raw.durationMs;
-  const latencyMs =
-    latencyRaw != null && Number.isFinite(Number(latencyRaw))
-      ? Math.max(0, Math.round(Number(latencyRaw)))
-      : null;
-  const detailSource = raw.detail ?? raw.error ?? null;
-  const detail = detailSource ? scrubHealthDetail(detailSource) : null;
-
-  return { ok, timestampMs, model, latencyMs, detail };
-}
-
-function readGeminiSmokeResult({ filePath, env = process.env } = {}) {
-  const target = filePath || defaultSmokeResultPath(env);
-  try {
-    if (!fs.existsSync(target)) return null;
-    const raw = JSON.parse(fs.readFileSync(target, "utf8"));
-    return normalizeSmokeResult(raw);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Simple hook for the future Gemini smoke test script to persist its last run.
- */
-function writeGeminiSmokeResult(result, { filePath, env = process.env } = {}) {
-  const target = filePath || defaultSmokeResultPath(env);
-  const timestampMs = parseTimestampMs(result?.timestamp ?? result?.at) ?? Date.now();
-  const payload = {
-    ok: Boolean(result?.ok ?? result?.passed),
-    timestamp: new Date(timestampMs).toISOString(),
-    ...(nonEmptyString(result?.model) ? { model: nonEmptyString(result.model) } : {}),
-    ...(result?.latencyMs != null && Number.isFinite(Number(result.latencyMs))
-      ? { latencyMs: Math.max(0, Math.round(Number(result.latencyMs))) }
-      : {}),
-    ...(result?.detail || result?.error
-      ? { detail: scrubHealthDetail(result.detail || result.error) }
-      : {}),
-  };
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-  return payload;
-}
-
 async function pingGemini(
   client,
   {
@@ -316,7 +233,6 @@ async function collectBenderStatus(
   {
     ping = true,
     timeoutMs = DEFAULT_GEMINI_PING_TIMEOUT_MS,
-    smokeFilePath,
     env = process.env,
     now = () => Date.now(),
     resolvePackageVersion,
@@ -344,7 +260,6 @@ async function collectBenderStatus(
         : null;
   const serverCount = client?.guilds?.cache?.size ?? 0;
 
-  const smokeTest = readGeminiSmokeResult({ filePath: smokeFilePath, env });
   const geminiPing = ping
     ? await pingGemini(client, { timeoutMs, model: models.chat, now })
     : { status: "skipped", reason: "disabled by option", model: models.chat };
@@ -363,28 +278,8 @@ async function collectBenderStatus(
       commit,
       serverCount,
     },
-    smokeTest,
     geminiPing,
   };
-}
-
-function formatSmokeTestField(smokeTest) {
-  if (!smokeTest) return "no smoke test recorded";
-  const badge = smokeTest.ok ? "✅ pass" : "❌ fail";
-  const parts = [badge];
-  if (smokeTest.timestampMs) {
-    parts.push(
-      `${formatDiscordTime(smokeTest.timestampMs, "f")} (${formatDiscordTime(smokeTest.timestampMs, "R")})`
-    );
-  }
-  if (smokeTest.latencyMs != null) {
-    parts.push(`${smokeTest.latencyMs}ms`);
-  }
-  if (smokeTest.model) {
-    parts.push(`\`${smokeTest.model}\``);
-  }
-  const line = parts.join(" · ");
-  return smokeTest.detail ? `${line}\n${smokeTest.detail}` : line;
 }
 
 function formatGeminiPingField(ping) {
@@ -405,13 +300,12 @@ function formatGeminiPingField(ping) {
 function pickStatusColor(snapshot) {
   const pingStatus = snapshot?.geminiPing?.status;
   if (pingStatus === "fail" || pingStatus === "timeout") return STATUS_COLOR.error;
-  if (snapshot?.smokeTest && !snapshot.smokeTest.ok) return STATUS_COLOR.error;
   if (pingStatus === "pass") return STATUS_COLOR.ok;
   return STATUS_COLOR.neutral;
 }
 
 function formatBenderStatusEmbed(snapshot) {
-  const { models, versions, runtime, smokeTest, geminiPing } = snapshot;
+  const { models, versions, runtime, geminiPing } = snapshot;
 
   const uptimeParts = [formatDuration(runtime.uptimeMs)];
   if (runtime.readyAtMs) {
@@ -447,11 +341,6 @@ function formatBenderStatusEmbed(snapshot) {
         inline: false,
       },
       {
-        name: "Last Gemini smoke test",
-        value: formatSmokeTestField(smokeTest).slice(0, 1024),
-        inline: false,
-      },
-      {
         name: "Live Gemini ping",
         value: formatGeminiPingField(geminiPing).slice(0, 1024),
         inline: false,
@@ -465,16 +354,12 @@ export {
   DEFAULT_GEMINI_PING_TIMEOUT_MS,
   STATUS_COLOR,
   collectBenderStatus,
-  defaultSmokeResultPath,
   formatBenderStatusEmbed,
   formatGeminiPingField,
-  formatSmokeTestField,
   isBenderOwner,
   pingGemini,
   readAppVersion,
   readDeployedCommit,
-  readGeminiSmokeResult,
   readInstalledPackageVersion,
   resolveOwnerUserId,
-  writeGeminiSmokeResult,
 };
