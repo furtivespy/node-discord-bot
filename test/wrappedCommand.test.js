@@ -6,7 +6,7 @@ import path from "node:path";
 import sqlite from "better-sqlite3";
 import { PermissionsBitField } from "discord.js";
 import Wrapped, { botCanPostInChannel } from "../slashcommands/util/wrapped.js";
-import { buildWrappedEmbeds, embedCharCount } from "../modules/wrapped.js";
+import { buildReactionsEmbed, buildWrappedEmbeds, embedCharCount } from "../modules/wrapped.js";
 import { assertEphemeral } from "./assertEphemeral.js";
 
 function createTestDb() {
@@ -386,5 +386,97 @@ describe("/wrapped command", () => {
       assertEphemeral(r);
       assert.ok(r.content.length <= 2000);
     }
+  });
+
+  it("keeps all 5 custom-emoji reaction jump links intact without mid-markdown truncation", () => {
+    const customEmojis = [
+      { emoji: "<:VarysTest:1234567890123456789>", count: 4 },
+      { emoji: "<:die1:1234567890123456790>", count: 3 },
+      { emoji: "<:die2:1234567890123456791>", count: 2 },
+    ];
+    const items = Array.from({ length: 5 }, (_, i) => ({
+      id: `157972544047665158${i}`,
+      channelId: "1579725440476651581",
+      authorName: `Player Name Number ${i + 1}`,
+      content: `Bender Wrapped QA post ${i + 1}: the canal era in Brass Birmingham took forty minutes and nobody built a single brewery all game`,
+      totalReactions: 9 - i,
+      topEmojis: customEmojis,
+      jumpUrl: `https://discord.com/channels/545109131330191371/1579725440476651581/157972544047665158${i}`,
+    }));
+
+    const embed = buildReactionsEmbed({ year: 2026, reactions: { items } });
+    const desc = embed.toJSON().description;
+    const links = desc.match(/\[Jump to message\]\(https:\/\/discord\.com\/channels\/[^)]+\)/g) || [];
+    const openLinks = desc.match(/\[Jump to message\]\(/g) || [];
+    assert.equal(links.length, 5, `expected 5 complete jump links, got ${links.length}`);
+    assert.equal(openLinks.length, links.length, "expected no truncated jump links");
+    assert.ok(desc.length <= 4096);
+  });
+
+  it("enforces combined 5800-char budget under worst-case overflow without breaking reaction jump links", () => {
+    const customEmojis = [
+      { emoji: "<a:very_long_animated_custom_emoji_1:1234567890123456789>", count: 12 },
+      { emoji: "<a:very_long_animated_custom_emoji_2:1234567890123456790>", count: 10 },
+      { emoji: "<a:very_long_animated_custom_emoji_3:1234567890123456791>", count: 8 },
+    ];
+    const embeds = buildWrappedEmbeds({
+      guildName: "A".repeat(80),
+      year: 2026,
+      stats: {
+        totalMessages: 99999,
+        busiestDay: { date: "2026-03-14", count: 880 },
+        busiestChannel: { channelId: "123456789012345678", count: 30000 },
+        quietestMonth: { month: "2026-02", label: "February", count: 120 },
+        peakHour: { hour: 21, label: "9 PM UTC", count: 9000 },
+        busiestWeekday: { weekday: 6, label: "Saturday", count: 12000 },
+        chattiestPoster: { authorId: "u1", name: "N".repeat(60), count: 20000 },
+        mostTaggedBender: { authorId: "u2", name: "M".repeat(60), count: 450 },
+      },
+      reactions: {
+        items: Array.from({ length: 5 }, (_, i) => ({
+          id: `157972544047665158${i}`,
+          channelId: "1579725440476651581",
+          authorName: "Author".repeat(10),
+          content: "Really long message snippet text ".repeat(20),
+          totalReactions: 30 - i,
+          topEmojis: customEmojis,
+          jumpUrl: `https://discord.com/channels/545109131330191371/1579725440476651581/157972544047665158${i}`,
+        })),
+      },
+      wordsAnalysis: {
+        topWords: Array.from({ length: 10 }, (_, i) => ({ word: `longword${i}abcdef`, count: 100 - i })),
+        topPhrases: Array.from({ length: 5 }, (_, i) => ({ phrase: `recurring phrase number ${i} `.repeat(3), count: 50 - i })),
+        curatedHits: Array.from({ length: 5 }, (_, i) => ({
+          phrase: `curated running joke number ${i} `.repeat(3),
+          totalCount: 100 - i,
+          topAuthor: { name: "CuratedAuthor".repeat(5), count: 50 - i },
+        })),
+        autoCatchphrases: [
+          { name: "AutoAuthor".repeat(5), phrase: "auto catchphrase text ".repeat(3), count: 25 },
+        ],
+      },
+      roastResult: {
+        topics: Array.from({ length: 5 }, (_, i) => ({
+          title: `Big Topic Title Number ${i + 1} With Extra Words`,
+          summary: "A detailed one sentence summary of this major server obsession from the year. ".repeat(3),
+        })),
+        roast: `${"Paragraph one of the roast with plenty of playful commentary. ".repeat(10)}\n\n${"Paragraph two of the roast with even more playful commentary. ".repeat(10)}`,
+      },
+      isPreview: true,
+    });
+
+    const totalChars = embeds.reduce((sum, e) => sum + embedCharCount(e), 0);
+    assert.ok(totalChars <= 5800, `expected combined embed chars <= 5800, got ${totalChars}`);
+
+    const reactionsDesc = embeds[1].toJSON().description;
+    const completeLinks =
+      reactionsDesc.match(/\[Jump to message\]\(https:\/\/discord\.com\/channels\/[^)]+\)/g) || [];
+    const openLinks = reactionsDesc.match(/\[Jump to message\]\(/g) || [];
+    assert.ok(completeLinks.length >= 1, "expected at least one reaction jump link preserved");
+    assert.equal(
+      openLinks.length,
+      completeLinks.length,
+      "expected enforceCombinedEmbedLimit to never truncate a jump link mid-markdown"
+    );
   });
 });

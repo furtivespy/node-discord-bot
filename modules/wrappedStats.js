@@ -192,7 +192,6 @@ function fuzzyPhraseKey(text) {
     [/\bsaying anything\b/g, "talking"],
     [/\bwhy is not anyone\b/g, "why is nobody"],
     [/\bwhy are not anyone\b/g, "why is nobody"],
-    [/\bwhy is nobody\b/g, "why is nobody"],
     [/\bwhy is anyone not\b/g, "why is nobody"],
   ];
 
@@ -214,35 +213,52 @@ function tokenSetSimilarity(tokensA, tokensB) {
   return union > 0 ? shared / union : 0;
 }
 
-function phrasesFuzzyMatch(messageText, targetPhrase) {
-  const normMsg = normalizePhrase(messageText);
-  const normTarget = normalizePhrase(targetPhrase);
+function matchPreparedPhrase(
+  normMsg,
+  getFuzzyMsg,
+  { normTarget, fuzzyTarget, targetTokens }
+) {
   if (!normMsg || !normTarget) return false;
 
   // Direct substring match on normalized text (bounded by word edges).
   if (` ${normMsg} `.includes(` ${normTarget} `)) return true;
 
-  const fuzzyMsg = fuzzyPhraseKey(messageText);
-  const fuzzyTarget = fuzzyPhraseKey(targetPhrase);
-  if (!fuzzyMsg || !fuzzyTarget) return false;
-  if (` ${fuzzyMsg} `.includes(` ${fuzzyTarget} `)) return true;
+  if (!fuzzyTarget) return false;
+  const fuzzy = getFuzzyMsg();
+  if (!fuzzy.key) return false;
+  if (` ${fuzzy.key} `.includes(` ${fuzzyTarget} `)) return true;
 
   // Token-overlap check for multi-word phrases (handles minor word swaps/insertions).
-  const targetTokens = fuzzyTarget.split(" ").filter(Boolean);
-  const msgTokens = fuzzyMsg.split(" ").filter(Boolean);
-  if (targetTokens.length >= 3 && msgTokens.length >= targetTokens.length - 1) {
+  if (targetTokens.length >= 3 && fuzzy.tokens.length >= targetTokens.length - 1) {
     // Compare against whole message if close in length, or sliding window.
-    if (msgTokens.length <= targetTokens.length + 3) {
-      if (tokenSetSimilarity(msgTokens, targetTokens) >= 0.75) return true;
+    if (fuzzy.tokens.length <= targetTokens.length + 3) {
+      if (tokenSetSimilarity(fuzzy.tokens, targetTokens) >= 0.75) return true;
     } else {
       const winSize = targetTokens.length + 1;
-      for (let i = 0; i <= msgTokens.length - targetTokens.length; i += 1) {
-        const windowTokens = msgTokens.slice(i, i + winSize);
+      for (let i = 0; i <= fuzzy.tokens.length - targetTokens.length; i += 1) {
+        const windowTokens = fuzzy.tokens.slice(i, i + winSize);
         if (tokenSetSimilarity(windowTokens, targetTokens) >= 0.8) return true;
       }
     }
   }
   return false;
+}
+
+function phrasesFuzzyMatch(messageText, targetPhrase) {
+  const normMsg = normalizePhrase(messageText);
+  const normTarget = normalizePhrase(targetPhrase);
+  if (!normMsg || !normTarget) return false;
+  const fuzzyTarget = fuzzyPhraseKey(targetPhrase);
+  const targetTokens = fuzzyTarget ? fuzzyTarget.split(" ").filter(Boolean) : [];
+  let cachedFuzzy = null;
+  const getFuzzyMsg = () => {
+    if (!cachedFuzzy) {
+      const key = fuzzyPhraseKey(messageText);
+      cachedFuzzy = { key, tokens: key ? key.split(" ").filter(Boolean) : [] };
+    }
+    return cachedFuzzy;
+  };
+  return matchPreparedPhrase(normMsg, getFuzzyMsg, { normTarget, fuzzyTarget, targetTokens });
 }
 
 function queryYearStats(db, { year, botUserId = null, peopleMap = null, guildMembersCache = null } = {}) {
@@ -544,12 +560,19 @@ function analyzeWordsAndCatchphrases(
   const curatedTrackers = curatedPhrases
     .map((phrase) => String(phrase || "").trim())
     .filter(Boolean)
-    .map((phrase) => ({
-      phrase,
-      fuzzyKey: fuzzyPhraseKey(phrase),
-      totalCount: 0,
-      byAuthor: new Map(), // authorId -> { count, authorName }
-    }));
+    .map((phrase) => {
+      const normTarget = normalizePhrase(phrase);
+      const fuzzyKey = fuzzyPhraseKey(phrase);
+      return {
+        phrase,
+        normTarget,
+        fuzzyKey,
+        fuzzyTarget: fuzzyKey,
+        targetTokens: fuzzyKey ? fuzzyKey.split(" ").filter(Boolean) : [],
+        totalCount: 0,
+        byAuthor: new Map(), // authorId -> { count, authorName }
+      };
+    });
 
   for (const msg of messages || []) {
     if (!msg || msg.is_bot) continue;
@@ -577,9 +600,17 @@ function analyzeWordsAndCatchphrases(
       bigramCounts.set(bigram, (bigramCounts.get(bigram) || 0) + 1);
     }
 
-    // Curated phrase matching
+    // Curated phrase matching (lazy-cache fuzzy key once per message across all trackers)
+    let cachedFuzzyMsg = null;
+    const getFuzzyMsg = () => {
+      if (!cachedFuzzyMsg) {
+        const key = fuzzyPhraseKey(rawContent);
+        cachedFuzzyMsg = { key, tokens: key ? key.split(" ").filter(Boolean) : [] };
+      }
+      return cachedFuzzyMsg;
+    };
     for (const tracker of curatedTrackers) {
-      if (phrasesFuzzyMatch(rawContent, tracker.phrase)) {
+      if (matchPreparedPhrase(norm, getFuzzyMsg, tracker)) {
         tracker.totalCount += 1;
         const entry = tracker.byAuthor.get(msg.author_id) || {
           count: 0,
@@ -594,8 +625,8 @@ function analyzeWordsAndCatchphrases(
     // Auto-discovered personal catchphrases: bucket by exact fuzzyPhraseKey in O(1)
     // per message, then merge close token variants across top frequent keys below.
     if (tokens.length >= 2 && tokens.length <= 12 && norm.length >= 8 && !TRIVIAL_CATCHPHRASES.has(norm)) {
-      const fKey = fuzzyPhraseKey(rawContent);
-      if (!fKey || fKey.split(" ").length < 2) continue;
+      const { key: fKey, tokens: fTokens } = getFuzzyMsg();
+      if (!fKey || fTokens.length < 2) continue;
 
       let authorMap = authorPhraseBuckets.get(msg.author_id);
       if (!authorMap) {

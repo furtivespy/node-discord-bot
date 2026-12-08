@@ -109,8 +109,11 @@ async function fetchTopReactedMessages({
       // 403/404 / Unknown Message (10008) / Missing Access (50001) are expected for deleted/private posts.
       if (status === 429) {
         rateLimitHits += 1;
-        logger?.log?.(`wrapped reactions: hit Discord rate limit (stopping early after ${fetchedCount} fetches)`, "warn");
-        if (rateLimitHits >= 2) break;
+        if (rateLimitHits >= 2) {
+          logger?.log?.(`wrapped reactions: hit Discord rate limit (stopping early after ${fetchedCount} fetches)`, "warn");
+          break;
+        }
+        logger?.log?.(`wrapped reactions: hit Discord rate limit (backing off after ${fetchedCount} fetches)`, "warn");
         if (delayMs > 0) await sleep(Math.max(delayMs * 5, 1000));
         continue;
       }

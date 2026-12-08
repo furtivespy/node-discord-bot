@@ -9,7 +9,7 @@
  */
 import { EmbedBuilder } from "discord.js";
 import { fetchTopReactedMessages } from "./wrappedReactions.js";
-import { generateWrappedTopicsAndRoast } from "./wrappedRoast.js";
+import { MAX_ROAST_CHARS, generateWrappedTopicsAndRoast } from "./wrappedRoast.js";
 import {
   analyzeWordsAndCatchphrases,
   listCuratedPhrases,
@@ -28,6 +28,15 @@ const COLORS = {
 };
 
 const MAX_COMBINED_EMBED_CHARS = 5800;
+const MAX_REACTIONS_DESC_CHARS = 2200;
+
+const REACTION_FORMAT_PRESETS = [
+  { snippetMax: 110, emojiLimit: 3, authorMax: 60 },
+  { snippetMax: 75, emojiLimit: 3, authorMax: 45 },
+  { snippetMax: 45, emojiLimit: 2, authorMax: 35 },
+  { snippetMax: 0, emojiLimit: 1, authorMax: 30 },
+  { snippetMax: 0, emojiLimit: 0, authorMax: 25 },
+];
 
 function truncateInline(text, max) {
   const s = String(text || "").replace(/\s+/g, " ").trim();
@@ -61,6 +70,45 @@ function embedCharCount(embed) {
   return total;
 }
 
+function trimWholeBlocks(text, max) {
+  const blocks = String(text || "")
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .split("\n\n")
+    .filter(Boolean);
+  while (blocks.length > 1 && blocks.join("\n\n").length > max) {
+    blocks.pop();
+  }
+  return blocks.join("\n\n");
+}
+
+function formatReactionEntry(item, idx, { snippetMax, emojiLimit, authorMax }) {
+  const topEmojis = emojiLimit > 0 ? (item.topEmojis || []).slice(0, emojiLimit) : [];
+  const emojis = topEmojis.length
+    ? ` (${topEmojis.map((e) => `${e.emoji} ${e.count}`).join(", ")})`
+    : "";
+  const header = `**${idx + 1}.** **${item.totalReactions}** reactions${emojis} — **${truncateInline(item.authorName, authorMax)}**`;
+  const link = `[Jump to message](${item.jumpUrl})`;
+  if (snippetMax <= 0) {
+    return `${header}\n${link}`;
+  }
+  const snippet = item.content ? `"${truncateInline(item.content, snippetMax)}"` : "*(attachment / embed)*";
+  return `${header}\n> ${snippet}\n${link}`;
+}
+
+function buildReactionDescription(items, maxChars = MAX_REACTIONS_DESC_CHARS) {
+  for (const preset of REACTION_FORMAT_PRESETS) {
+    const rendered = items.map((item, idx) => formatReactionEntry(item, idx, preset)).join("\n\n");
+    if (rendered.length <= maxChars) return rendered;
+  }
+  const tightest = REACTION_FORMAT_PRESETS[REACTION_FORMAT_PRESETS.length - 1];
+  const entries = items.map((item, idx) => formatReactionEntry(item, idx, tightest));
+  while (entries.length > 1 && entries.join("\n\n").length > maxChars) {
+    entries.pop();
+  }
+  return entries.join("\n\n");
+}
+
 /**
  * Ensure the combined character count of all embeds stays within Discord's
  * 6,000-character message embed limit by trimming long descriptions if needed.
@@ -69,7 +117,8 @@ function enforceCombinedEmbedLimit(embeds, maxTotal = MAX_COMBINED_EMBED_CHARS) 
   let total = embeds.reduce((sum, e) => sum + embedCharCount(e), 0);
   if (total <= maxTotal) return embeds;
 
-  // Trim from the largest descriptions first (roast, then reactions) while preserving newlines.
+  // Trim from the largest descriptions first (roast, then reactions) while preserving newlines
+  // and never slicing markdown jump links mid-URL.
   const order = [3, 1, 2, 0];
   for (const idx of order) {
     if (total <= maxTotal) break;
@@ -80,9 +129,14 @@ function enforceCombinedEmbedLimit(embeds, maxTotal = MAX_COMBINED_EMBED_CHARS) 
     if (desc.length > 200) {
       const overflow = total - maxTotal;
       const targetLen = Math.max(200, desc.length - overflow);
-      const trimmed = truncateMultiline(desc, targetLen);
-      embed.setDescription(trimmed);
-      total -= desc.length - trimmed.length;
+      const trimmed =
+        idx === 1 || desc.includes("[Jump to message](")
+          ? trimWholeBlocks(desc, targetLen)
+          : truncateMultiline(desc, targetLen);
+      if (trimmed.length < desc.length) {
+        embed.setDescription(trimmed);
+        total -= desc.length - trimmed.length;
+      }
     }
   }
   return embeds;
@@ -153,15 +207,7 @@ function buildReactionsEmbed({ year, reactions }) {
     return embed;
   }
 
-  const lines = items.map((item, idx) => {
-    const emojis = item.topEmojis?.length
-      ? ` (${item.topEmojis.map((e) => `${e.emoji} ${e.count}`).join(", ")})`
-      : "";
-    const snippet = item.content ? `"${truncateInline(item.content, 110)}"` : "*(attachment / embed)*";
-    return `**${idx + 1}.** **${item.totalReactions}** reactions${emojis} — **${truncateInline(item.authorName, 60)}**\n> ${snippet}\n[Jump to message](${item.jumpUrl})`;
-  });
-
-  embed.setDescription(truncateMultiline(lines.join("\n\n"), 1800));
+  embed.setDescription(buildReactionDescription(items, MAX_REACTIONS_DESC_CHARS));
   return embed;
 }
 
@@ -245,7 +291,7 @@ function buildRoastEmbed({ year, roastResult, isPreview }) {
     roastResult?.roast ||
     roastResult?.fallback ||
     "No roast was generated for this run.";
-  embed.setDescription(truncateMultiline(roastBody, 1400));
+  embed.setDescription(truncateMultiline(roastBody, MAX_ROAST_CHARS));
 
   embed.setFooter({
     text: isPreview
@@ -377,7 +423,9 @@ async function generateGuildWrapped({
 export {
   COLORS,
   MAX_COMBINED_EMBED_CHARS,
+  MAX_REACTIONS_DESC_CHARS,
   buildNumbersEmbed,
+  buildReactionDescription,
   buildReactionsEmbed,
   buildRoastEmbed,
   buildWordsEmbed,

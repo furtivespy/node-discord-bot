@@ -208,10 +208,8 @@ async function generateWrappedTopicsAndRoast({
 export {
   MAX_ROAST_CHARS,
   MAX_TOPICS,
-  extractVisibleText,
   formatSamplesForPrompt,
   formatStatsSummaryForRoast,
   generateWrappedTopicsAndRoast,
-  getPersonalityPrompt,
   parseTopicsJson,
 };
