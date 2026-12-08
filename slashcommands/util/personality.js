@@ -16,9 +16,23 @@ import {
   updateGuildPersonalityConfig,
 } from "../../modules/personalityConfig.js";
 
+function hasConfiguredAdminRole(client, interaction) {
+  try {
+    const settings = client?.getSettings ? client.getSettings(interaction?.guild) : {};
+    const adminRoleName = String(settings?.adminRole || "").trim().toLowerCase();
+    if (!adminRoleName) return false;
+    const roles = interaction?.member?.roles?.cache;
+    if (!roles || typeof roles.some !== "function") return false;
+    return roles.some((role) => String(role?.name || "").toLowerCase() === adminRoleName);
+  } catch {
+    return false;
+  }
+}
+
 function canManagePersonality(client, interaction) {
   if (qaUnlockAdminCommandsEnabled(client)) return true;
   if (isBotAdmin(client, interaction?.user?.id)) return true;
+  if (hasConfiguredAdminRole(client, interaction)) return true;
   try {
     return Boolean(
       interaction?.memberPermissions?.has(PermissionsBitField.Flags.Administrator) ||
@@ -56,7 +70,7 @@ class Personality extends SlashCommand {
       .setName(this.help.name)
       .setDescription(this.help.description)
       .setDMPermission(false)
-      .setDefaultMemberPermissions(PermissionsBitField.Flags.Administrator)
+      .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageGuild)
       .addSubcommand((sub) =>
         sub
           .setName("set")

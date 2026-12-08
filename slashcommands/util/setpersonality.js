@@ -4,6 +4,7 @@ import { SlashCommandBuilder } from "@discordjs/builders";
 import { MessageFlags } from "discord.js";
 
 import { PERSONALITY_NAMES } from "../../modules/guildConfigOverview.js";
+import { canManagePersonality } from "./personality.js";
 
 const personalityChoices = Object.entries(PERSONALITY_NAMES).map(([value, label]) => ({
   name: value === "bender" ? `${label} (Default)` : label,
@@ -50,6 +51,14 @@ class SetPersonality extends SlashCommand {
   async execute(interaction) {
     if (!interaction.guild) {
         await interaction.reply({ content: "This command can only be used in a server.", flags: MessageFlags.Ephemeral });
+        return;
+    }
+
+    if (!canManagePersonality(this.client, interaction)) {
+        await interaction.reply({
+          content: "AI personality settings are only for server administrators (Manage Server or Administrator).",
+          flags: MessageFlags.Ephemeral,
+        });
         return;
     }
 

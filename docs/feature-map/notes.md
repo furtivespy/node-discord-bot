@@ -222,7 +222,7 @@ Transform and echo text (`something`, `tiny`, `big`, `bubbles`, `mirror`, `flipp
 Temporary alias for `/personality` managing the base per-guild Gemini AI personality (`set`, `view`, `reset`).
 
 - Seed: `client.settings` store (provided automatically by `control-bender execute`).
-- Reach: `ctx.run("setpersonality", { subcommand: "view" })` runs offline; personality prompt integration is tested in `test/personalityRoleFrame.test.js` and `test/guildConfigOverview.test.js`.
+- Reach: `ctx.run("setpersonality", { subcommand: "view", isAdmin: true })` runs offline; personality prompt integration is tested in `test/personalityRoleFrame.test.js` and `test/guildConfigOverview.test.js`.
 
 ## /settings
 

@@ -18,6 +18,7 @@ import { createGeminiAI } from "../modules/geminiai.js";
 import roleFrame from "../modules/prompt_components/role_frame.js";
 import Chatbot from "../commands/other/ChatBot.js";
 import Personality, { canManagePersonality } from "../slashcommands/util/personality.js";
+import SetPersonality from "../slashcommands/util/setpersonality.js";
 import {
   buildGuildSnapshot,
   formatOverviewText,
@@ -163,7 +164,10 @@ describe("personalityConfig parsing & migration", () => {
 
     assert.equal(normalizeKnobInput("snark", "mega").ok, false);
     assert.equal(normalizeKnobInput("unprompted_chance", "150").ok, false);
+    assert.equal(normalizeKnobInput("unprompted_chance", "0.4").ok, false);
+    assert.equal(normalizeKnobInput("unprompted_chance", "-0.4").ok, false);
     assert.equal(normalizeKnobInput("unprompted_cooldown", "-5").ok, false);
+    assert.equal(normalizeKnobInput("unprompted_cooldown", "12.5").ok, false);
     assert.equal(normalizeKnobInput("off_limits", "x".repeat(MAX_OFF_LIMITS_LENGTH + 1)).ok, false);
     assert.equal(normalizeKnobInput("unknown_knob", "val").ok, false);
   });
@@ -389,15 +393,27 @@ describe("/personality slash command", () => {
     assert.equal(json.dm_permission, false);
     assert.equal(
       new PermissionsBitField(json.default_member_permissions).has(
-        PermissionsBitField.Flags.Administrator
+        PermissionsBitField.Flags.ManageGuild
       ),
       true
+    );
+    assert.equal(
+      new PermissionsBitField(json.default_member_permissions).has(
+        PermissionsBitField.Flags.Administrator
+      ),
+      false
     );
 
     const denied = makeInteraction({ permissions: [], userId: "regular-user" });
     await cmd.execute(denied);
     assertEphemeral(denied.replies[0]);
     assert.match(denied.replies[0].content, /administrators/i);
+
+    const legacyCmd = new SetPersonality(client);
+    const legacyDenied = makeInteraction({ subcommand: "set", strings: { personality: "detective" }, permissions: [], userId: "regular-user" });
+    await legacyCmd.execute(legacyDenied);
+    assertEphemeral(legacyDenied.replies[0]);
+    assert.match(legacyDenied.replies[0].content, /administrators/i);
 
     assert.equal(
       canManagePersonality(client, makeInteraction({ permissions: [PermissionsBitField.Flags.ManageGuild], userId: "mod-1" })),
@@ -411,6 +427,25 @@ describe("/personality slash command", () => {
       canManagePersonality({ ...client, qaUnlockAdminCommands: true }, makeInteraction({ permissions: [], userId: "qa-1" })),
       true
     );
+  });
+
+  it("caps the embed channel list so 50 19-digit snowflakes never exceed Discord's 1024-char field limit", () => {
+    const fiftyChannels = Array.from({ length: 50 }, (_, i) => String(1000000000000000000n + BigInt(i)));
+    const config = resolvePersonalityConfig({
+      [SETTINGS_KEY]: {
+        unprompted_channels: fiftyChannels,
+        off_limits: "x".repeat(MAX_OFF_LIMITS_LENGTH),
+      },
+    });
+    const embedJson = buildPersonalityEmbed(config, { guildName: "Big Server" }).toJSON();
+    for (const field of embedJson.fields) {
+      assert.ok(
+        field.value.length <= 1024,
+        `embed field "${field.name}" length ${field.value.length} exceeds 1024`
+      );
+    }
+    const unpromptedField = embedJson.fields.find((f) => f.name === "Unprompted Chat");
+    assert.match(unpromptedField.value, /and \d+ more/);
   });
 
   it("supports set, tune, channels add/remove/list, view embed, and reset", async () => {

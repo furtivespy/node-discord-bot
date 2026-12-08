@@ -195,12 +195,11 @@ function parseBoundedInt(rawValue, { min, max, stripSuffixRe = null }) {
   if (rawValue === undefined || rawValue === null || rawValue === "") return null;
   let text = String(rawValue).trim();
   if (stripSuffixRe) text = text.replace(stripSuffixRe, "").trim();
-  if (!/^-?\d+(\.\d+)?$/.test(text)) return null;
-  const num = Number(text);
-  if (!Number.isFinite(num)) return null;
-  const rounded = Math.round(num);
-  if (rounded < min || rounded > max) return null;
-  return rounded;
+  if (!/^\d+$/.test(text)) return null;
+  const num = Number.parseInt(text, 10);
+  if (!Number.isSafeInteger(num)) return null;
+  if (num < min || num > max) return null;
+  return num;
 }
 
 function parseLegacyCooldownSec(settings) {
@@ -395,7 +394,7 @@ function autocompleteKnobValues(knob, focused = "") {
   } else if (key === "unprompted_chance") {
     suggestions = [
       { name: "0% (disabled)", value: "0" },
-      { name: "5% (default)", value: "5" },
+      { name: "5%", value: "5" },
       { name: "10%", value: "10" },
       { name: "25%", value: "25" },
       { name: "50%", value: "50" },
@@ -482,6 +481,25 @@ function summarizeNonDefaultTone(config) {
   return parts;
 }
 
+function formatChannelListForEmbed(channels, maxChars = 700) {
+  if (!channels.length) return "none (mention-only everywhere)";
+  const shown = [];
+  let length = 0;
+  for (let i = 0; i < channels.length; i++) {
+    const mention = `<#${channels[i]}>`;
+    const sep = shown.length ? 2 : 0;
+    const remaining = channels.length - (i + 1);
+    const suffixReserve = remaining > 0 ? 52 : 0;
+    if (length + sep + mention.length + suffixReserve > maxChars) {
+      const hidden = channels.length - shown.length;
+      return `${shown.join(", ")} … and ${hidden} more (use \`/personality channels list\`)`;
+    }
+    shown.push(mention);
+    length += sep + mention.length;
+  }
+  return shown.join(", ");
+}
+
 function buildPersonalityEmbed(config, { guildName } = {}) {
   const toneLines = [
     `• **Snark:** ${formatKnobDisplay("snark", config.snark)}`,
@@ -491,14 +509,20 @@ function buildPersonalityEmbed(config, { guildName } = {}) {
     `• **Emoji:** ${formatKnobDisplay("emoji", config.emoji)}`,
   ];
 
-  const channelList = config.unprompted_channels.length
-    ? config.unprompted_channels.map((id) => `<#${id}>`).join(", ")
-    : "none (mention-only everywhere)";
+  const channelList = formatChannelListForEmbed(config.unprompted_channels);
+  const chanceSuffix =
+    config.unprompted_chance_source === "legacy_randRspPct"
+      ? " (from server randRspPct; listed channels only)"
+      : " (listed channels only)";
+  const cooldownSuffix =
+    config.unprompted_cooldown_source === "legacy_cooldown"
+      ? " per channel (from legacy cooldown)"
+      : " per channel";
 
   const chattinessLines = [
     `• **Channels:** ${channelList}`,
-    `• **Reply chance:** ${config.unprompted_chance}% (listed channels only)`,
-    `• **Cooldown:** ${config.unprompted_cooldown_sec}s per channel`,
+    `• **Reply chance:** ${config.unprompted_chance}%${chanceSuffix}`,
+    `• **Cooldown:** ${config.unprompted_cooldown_sec}s${cooldownSuffix}`,
   ];
 
   const baseLabel =
