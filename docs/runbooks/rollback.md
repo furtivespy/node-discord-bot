@@ -1,6 +1,6 @@
 # Rollback
 
-Status: written from `fly.toml` and `release.yml`, **not yet rehearsed**. Do one dry run before relying on it.
+Status: written from `fly.toml`, `release.yml`, and `deploy.yml`, **not yet rehearsed**. Do one dry run before relying on it.
 
 ## How production gets a version
 
