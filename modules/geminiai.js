@@ -21,6 +21,7 @@ import capabilitiesTemplate from "./prompt_components/capabilities.js";
 import { extractImageCallout } from "./imageCallout.js";
 import { createContextPackService, persistGuildPackStatus, scrubErrorMessage } from "./contextPacks.js";
 import { recordImageGenResult } from "./guildHealth.js";
+import { buildTonePromptBlock, resolvePersonalityConfig } from "./personalityConfig.js";
 
 const GEMINI_CHAT_MODEL = "gemini-3.8-flash";
 const GEMINI_IMAGE_MODEL = "gemini-nano-banana-2.1";
@@ -240,6 +241,7 @@ class GeminiAI {
             globalName: message.author.globalName,
           })
         : null;
+      const personalityConfig = resolvePersonalityConfig(settings);
       return Object.freeze({
         isReplySnapshot: true,
         triggerId: message?.id != null ? String(message.id) : "",
@@ -262,7 +264,11 @@ class GeminiAI {
         fileSearchStore,
         settings: Object.freeze({
           prefix: settings.prefix,
-          ai_selected_personality: settings.ai_selected_personality || "bender",
+          ai_selected_personality: personalityConfig.personality,
+          ai_personality_config: Object.freeze({
+            ...personalityConfig,
+            unprompted_channels: Object.freeze([...personalityConfig.unprompted_channels]),
+          }),
           context_packs: Object.freeze(contextPacks),
         }),
       });
@@ -463,6 +469,8 @@ class GeminiAI {
           break;
       }
       // End of new block
+      const personalityConfig = resolvePersonalityConfig(snapshot.settings);
+      const toneBlock = buildTonePromptBlock(personalityConfig);
       const identity = identityTemplate(botname, clientId, snapshot.peopleRoster);
       const chatInstructions = chatInstructionsTemplate(tools);
       const capabilities = capabilitiesTemplate(tools);
@@ -471,6 +479,7 @@ class GeminiAI {
       const instructions = [
         roleFrame,
         personality,
+        toneBlock,
         identity,
         chatInstructions,
         capabilities,

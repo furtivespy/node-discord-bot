@@ -208,6 +208,16 @@ Map Discord users to real names for chat understanding (bot owner only)
 - Tests: `test/qaUnlock.test.js`
 - Subcommands: `set`, `clear`, `whois`, `list`
 
+## /personality
+
+Admin: configure AI personality, tone knobs, and unprompted chat channels.
+
+- Source: `slashcommands/util/personality.js`
+- Category: chat
+- Permission: Administrator, guild-only
+- Tests: `test/personalityConfig.test.js`
+- Subcommands: `set`, `view`, `reset`, `tune`, `channels add`, `channels remove`, `channels list`
+
 ## /ping
 
 Check that Bender is responding
@@ -275,7 +285,7 @@ Make the bot say something
 
 ## /setpersonality
 
-Manage the bot's AI personality.
+Alias for /personality (manage the bot's AI personality).
 
 - Source: `slashcommands/util/setpersonality.js`
 - Category: chat

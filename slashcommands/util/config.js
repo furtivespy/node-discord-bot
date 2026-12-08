@@ -22,7 +22,7 @@ const configsThatMatter = [
   {
     name: "randomResponsePercent",
     description:
-      "The chance of a random response from the bot - not using AI, just Markov chains",
+      "Default unprompted reply chance (%) for channels listed in /personality channels (overridden by /personality tune unprompted_chance)",
   },
   {
     name: "markovLevel",

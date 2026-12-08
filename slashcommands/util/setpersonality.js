@@ -10,11 +10,13 @@ const personalityChoices = Object.entries(PERSONALITY_NAMES).map(([value, label]
   value,
 }));
 
+const ALIAS_TIP = "\n_Tip: `/setpersonality` is now an alias for `/personality` — use `/personality` for tone knobs and unprompted chat channels._";
+
 class SetPersonality extends SlashCommand {
   constructor(client) {
     super(client, {
       name: "setpersonality",
-      description: "Manage the bot's AI personality.",
+      description: "Alias for /personality (manage the bot's AI personality).",
       category: "chat",
       guildOnly: true
     });
@@ -82,7 +84,7 @@ class SetPersonality extends SlashCommand {
 
     const chosenPersonality = personalityChoices.find(p => p.value === chosenPersonalityKey);
     await interaction.reply({
-      content: `AI personality set to: **${chosenPersonality ? chosenPersonality.name : chosenPersonalityKey}**.`,
+      content: `AI personality set to: **${chosenPersonality ? chosenPersonality.name : chosenPersonalityKey}**.${ALIAS_TIP}`,
     });
   }
 
@@ -94,7 +96,7 @@ class SetPersonality extends SlashCommand {
     const personalityName = currentPersonality ? currentPersonality.name : "Unknown (defaulting to Bender)";
 
     await interaction.reply({
-      content: `The current AI personality is: **${personalityName}**.`,
+      content: `The current AI personality is: **${personalityName}**.${ALIAS_TIP}`,
       flags: MessageFlags.Ephemeral,
     });
   }
@@ -105,12 +107,12 @@ class SetPersonality extends SlashCommand {
     if (settings.ai_selected_personality) {
       this.client.settings.delete(interaction.guild.id, "ai_selected_personality");
       await interaction.reply({
-        content: "AI personality has been reset to default (Bender).",
+        content: `AI personality has been reset to default (Bender).${ALIAS_TIP}`,
         flags: MessageFlags.Ephemeral,
       });
     } else {
       await interaction.reply({
-        content: "AI personality is already using the default (Bender). No changes made.",
+        content: `AI personality is already using the default (Bender). No changes made.${ALIAS_TIP}`,
         flags: MessageFlags.Ephemeral,
       });
     }
