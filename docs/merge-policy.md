@@ -37,4 +37,4 @@ The path rules above are checked in code: `gh pr diff <n> --name-only | node scr
 
 ## After merge
 
-`release.yml` creates the SemVer git tag (`vX.Y.Z`) and GitHub Release from the PR label. Production deployment to Fly.io (`bender-bot`) is currently manual via `fly deploy`; see [the rollback runbook](runbooks/rollback.md). Adding automated Fly deployment and a running-version health check to CI is a planned follow-up.
+`release.yml` creates the SemVer git tag (`vX.Y.Z`) and GitHub Release from the PR label (when labeled). Independently of release labels, `.github/workflows/deploy.yml` automatically deploys `master` to Fly.io (`bender-bot`) once `Tests` (`lint` and `test`) pass on `master`, passing `GIT_SHA` so `/bender status` reports the deployed commit. Manual `fly deploy` and Fly image rollback stay as fallbacks; see [the rollback runbook](runbooks/rollback.md).
