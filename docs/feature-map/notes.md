@@ -280,6 +280,13 @@ Wikipedia article summary lookup with OpenSearch autocomplete.
 - Seed: none.
 - Reach: network calls to `en.wikipedia.org` and `wtf_wikipedia`; stub network calls if testing offline.
 
+## /wrapped
+
+Admin year-end recap command (`preview`, `post`, `phrase add`, `phrase remove`, `phrase list`) rendering four section embeds (year in numbers + people awards, most reacted posts, words of the year + catchphrase counter, and Bender's personality-aware roast with Gemini-clustered topics).
+
+- Seed: per-guild SQLite DB (`chat_messages`, `starboard`, `people`), `client.settings` (`wrapped_phrases`, `ai_selected_personality`), `isAdmin: true`, and stubbed `client.geminiAI` for offline runs.
+- Reach: `test/wrappedStats.test.js` and `test/wrappedCommand.test.js` cover SQLite stats queries, catchphrase fuzzy matching, curated phrase CRUD, runtime reaction fetching, Gemini topic/roast generation, and admin gating; `scripts/control-fixtures/wrapped.js` exercises `/wrapped preview` offline. Live Discord reaction fetching, embed rendering, and Gemini topic/roast generation require a real Discord test run.
+
 ## /xkcd
 
 Show the latest (or numbered `comic`) xkcd comic embed.

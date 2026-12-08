@@ -1,0 +1,485 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import sqlite from "better-sqlite3";
+import {
+  addCuratedPhrase,
+  analyzeWordsAndCatchphrases,
+  fuzzyPhraseKey,
+  listCuratedPhrases,
+  normalizePhrase,
+  phrasesFuzzyMatch,
+  queryReactionCandidates,
+  queryYearMessages,
+  queryYearStats,
+  removeCuratedPhrase,
+  sampleMessagesByMonth,
+} from "../modules/wrappedStats.js";
+import { fetchTopReactedMessages } from "../modules/wrappedReactions.js";
+import { generateWrappedTopicsAndRoast, parseTopicsJson } from "../modules/wrappedRoast.js";
+
+function createFixtureDb() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bender-wrapped-test-"));
+  const dbPath = path.join(dir, "guild.sqlite");
+  const db = new sqlite(dbPath);
+  db.exec(`
+    CREATE TABLE people (user_id TEXT PRIMARY KEY, real_name TEXT NOT NULL);
+    CREATE TABLE starboard (_id INTEGER PRIMARY KEY AUTOINCREMENT, message VARCHAR(500) NOT NULL, starMessage VARCHAR(500) NOT NULL, startype VARCHAR(500));
+    CREATE TABLE chat_messages (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      author_id TEXT NOT NULL,
+      author_name TEXT,
+      content TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      is_bot INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+
+  const insertMsg = db.prepare(
+    `INSERT INTO chat_messages (id, channel_id, author_id, author_name, content, created_at, is_bot)
+     VALUES (@id, @channel_id, @author_id, @author_name, @content, @created_at, @is_bot)`
+  );
+  const insertPerson = db.prepare("INSERT INTO people (user_id, real_name) VALUES (?, ?)");
+  const insertStar = db.prepare(
+    "INSERT INTO starboard (message, starMessage, startype) VALUES (?, ?, ?)"
+  );
+
+  insertPerson.run("u1", "Shane");
+  insertPerson.run("u2", "Will");
+
+  const botId = "999";
+  const rows = [
+    // Previous year (must be excluded for 2026)
+    {
+      id: "m-2025-1",
+      channel_id: "c-general",
+      author_id: "u1",
+      author_name: "shane_nick",
+      content: "happy new year eve 2025 pizza party",
+      created_at: Date.UTC(2025, 11, 31, 23, 0, 0),
+      is_bot: 0,
+    },
+    // Bot messages (must be excluded from human stats & words)
+    {
+      id: "m-bot-1",
+      channel_id: "c-general",
+      author_id: botId,
+      author_name: "Bender",
+      content: "bite my shiny metal chassis botnoise botnoise botnoise",
+      created_at: Date.UTC(2026, 2, 14, 20, 0, 0),
+      is_bot: 1,
+    },
+    // Jan 2026 — 2 messages (quietest month = Feb has 1, wait let's make Feb quietest with 1)
+    {
+      id: "m-1",
+      channel_id: "c-general",
+      author_id: "u1",
+      author_name: "shane_nick",
+      content: "Why is no one talking in here tonight?",
+      created_at: Date.UTC(2026, 0, 10, 21, 5, 0), // Saturday 21:05 UTC
+      is_bot: 0,
+    },
+    {
+      id: "m-2",
+      channel_id: "c-games",
+      author_id: "u2",
+      author_name: "will_nick",
+      content: "Hey <@999> what boardgame should we play this weekend? Catan or Azul?",
+      created_at: Date.UTC(2026, 0, 10, 21, 10, 0),
+      is_bot: 0,
+    },
+    // Feb 2026 — 1 message (quietest month!)
+    {
+      id: "m-3",
+      channel_id: "c-general",
+      author_id: "u3",
+      author_name: "Alex",
+      content: "Anyone up for Elden Ring co-op tonight or boardgames?",
+      created_at: Date.UTC(2026, 1, 5, 19, 0, 0),
+      is_bot: 0,
+    },
+    // Mar 14 2026 — Busiest day (Saturday, 21:xx UTC peak hour, c-general busiest channel)
+    {
+      id: "m-4",
+      channel_id: "c-general",
+      author_id: "u1",
+      author_name: "shane_nick",
+      content: "Why isn't anyone talking right now??",
+      created_at: Date.UTC(2026, 2, 14, 21, 1, 0),
+      is_bot: 0,
+    },
+    {
+      id: "m-5",
+      channel_id: "c-general",
+      author_id: "u1",
+      author_name: "shane_nick",
+      content: "why is nobody talking today",
+      created_at: Date.UTC(2026, 2, 14, 21, 2, 0),
+      is_bot: 0,
+    },
+    {
+      id: "m-6",
+      channel_id: "c-general",
+      author_id: "u1",
+      author_name: "shane_nick",
+      content: "pizza night boardgame tournament champion right here",
+      created_at: Date.UTC(2026, 2, 14, 21, 3, 0),
+      is_bot: 0,
+    },
+    {
+      id: "m-7",
+      channel_id: "c-general",
+      author_id: "u2",
+      author_name: "will_nick",
+      content: "<@!999> settle this pizza topping debate for us right now",
+      created_at: Date.UTC(2026, 2, 14, 21, 4, 0),
+      is_bot: 0,
+    },
+    {
+      id: "m-8",
+      channel_id: "c-general",
+      author_id: "u2",
+      author_name: "will_nick",
+      content: "<@999> roast our boardgame strategy from last night",
+      created_at: Date.UTC(2026, 2, 14, 21, 5, 0),
+      is_bot: 0,
+    },
+    // April 2026 — auto-catchphrase for Alex
+    {
+      id: "m-9",
+      channel_id: "c-games",
+      author_id: "u3",
+      author_name: "Alex",
+      content: "roll for initiative everyone!",
+      created_at: Date.UTC(2026, 3, 2, 18, 0, 0),
+      is_bot: 0,
+    },
+    {
+      id: "m-10",
+      channel_id: "c-games",
+      author_id: "u3",
+      author_name: "Alex",
+      content: "roll for initiative everyone",
+      created_at: Date.UTC(2026, 3, 9, 18, 0, 0),
+      is_bot: 0,
+    },
+    {
+      id: "m-11",
+      channel_id: "c-games",
+      author_id: "u3",
+      author_name: "Alex",
+      content: "Roll for initiative everyone!!",
+      created_at: Date.UTC(2026, 3, 16, 18, 0, 0),
+      is_bot: 0,
+    },
+  ];
+
+  for (const row of rows) insertMsg.run(row);
+  insertStar.run("m-6", "star-1", "⭐");
+  insertStar.run("m-2025-1", "star-old", "⭐");
+
+  const wrapper = {
+    db,
+    getPeopleMap() {
+      const map = new Map();
+      for (const r of db.prepare("SELECT user_id, real_name FROM people").all()) {
+        map.set(r.user_id, r.real_name);
+      }
+      return map;
+    },
+    cleanup() {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+
+  return { wrapper, botId };
+}
+
+describe("wrappedStats SQLite queries", () => {
+  it("computes year-filtered human stats, awards, and real names", () => {
+    const { wrapper, botId } = createFixtureDb();
+    try {
+      const stats = queryYearStats(wrapper, { year: 2026, botUserId: botId });
+      assert.equal(stats.year, 2026);
+      assert.equal(stats.totalMessages, 11);
+      assert.deepEqual(stats.busiestDay, { date: "2026-03-14", count: 5 });
+      assert.deepEqual(stats.busiestChannel, { channelId: "c-general", count: 7 });
+      assert.equal(stats.quietestMonth.month, "2026-02");
+      assert.equal(stats.quietestMonth.label, "February");
+      assert.equal(stats.quietestMonth.count, 1);
+      assert.equal(stats.peakHour.hour, 21);
+      assert.equal(stats.peakHour.label, "9 PM UTC");
+      assert.equal(stats.busiestWeekday.label, "Saturday");
+      assert.equal(stats.chattiestPoster.name, "Shane");
+      assert.equal(stats.chattiestPoster.count, 4);
+      assert.equal(stats.mostTaggedBender.name, "Will");
+      assert.equal(stats.mostTaggedBender.count, 3);
+    } finally {
+      wrapper.cleanup();
+    }
+  });
+
+  it("returns empty stats when no messages exist for a year", () => {
+    const { wrapper, botId } = createFixtureDb();
+    try {
+      const stats = queryYearStats(wrapper, { year: 2024, botUserId: botId });
+      assert.equal(stats.totalMessages, 0);
+      assert.equal(stats.busiestDay, null);
+      assert.equal(stats.chattiestPoster, null);
+    } finally {
+      wrapper.cleanup();
+    }
+  });
+
+  it("seeds reaction candidates from starboard first, then high-activity bursts", () => {
+    const { wrapper } = createFixtureDb();
+    try {
+      const candidates = queryReactionCandidates(wrapper, { year: 2026, maxCandidates: 10 });
+      assert.ok(candidates.length >= 2);
+      assert.equal(candidates[0].id, "m-6");
+      assert.equal(candidates[0].source, "starboard");
+      // 2025 starboard item must not appear in 2026 candidates
+      assert.ok(!candidates.some((c) => c.id === "m-2025-1"));
+      // High-activity burst messages from 2026-03-14 should be included
+      assert.ok(candidates.some((c) => c.source === "high_activity"));
+    } finally {
+      wrapper.cleanup();
+    }
+  });
+
+  it("samples substantive messages across months for topic clustering", () => {
+    const { wrapper } = createFixtureDb();
+    try {
+      const samples = sampleMessagesByMonth(wrapper, { year: 2026, perMonth: 5 });
+      const months = samples.map((s) => s.month);
+      assert.deepEqual(months, ["2026-01", "2026-02", "2026-03", "2026-04"]);
+      assert.ok(samples[0].messages.some((m) => m.author === "Shane"));
+    } finally {
+      wrapper.cleanup();
+    }
+  });
+});
+
+describe("wrappedStats words and catchphrase counter", () => {
+  it("normalizes and fuzzy-matches conversational variants", () => {
+    assert.equal(normalizePhrase("Why isn't anyone talking?!"), "why isnt anyone talking");
+    assert.equal(
+      fuzzyPhraseKey("Why is no one talking?"),
+      fuzzyPhraseKey("Why isn't anyone talking")
+    );
+    assert.ok(phrasesFuzzyMatch("Why isn't anyone talking right now??", "why is no one talking"));
+    assert.ok(phrasesFuzzyMatch("why is nobody talking today", "why is no one talking"));
+    assert.ok(!phrasesFuzzyMatch("let's play catan tonight", "why is no one talking"));
+  });
+
+  it("counts top words (excluding stopwords/bots), curated phrases, and auto catchphrases", () => {
+    const { wrapper } = createFixtureDb();
+    try {
+      const messages = queryYearMessages(wrapper, { year: 2026 });
+      const peopleMap = wrapper.getPeopleMap();
+      const analysis = analyzeWordsAndCatchphrases(messages, {
+        curatedPhrases: ["why is no one talking"],
+        peopleMap,
+      });
+
+      // Bot word "botnoise" must not appear
+      assert.ok(!analysis.topWords.some((w) => w.word === "botnoise"));
+      // "boardgame" / "talking" / "initiative" / "pizza" should appear
+      assert.ok(analysis.topWords.some((w) => w.word === "talking"));
+      assert.ok(analysis.topWords.some((w) => w.word === "initiative"));
+
+      // Curated phrase matches all 3 variants by Shane
+      assert.equal(analysis.curatedHits.length, 1);
+      assert.equal(analysis.curatedHits[0].phrase, "why is no one talking");
+      assert.equal(analysis.curatedHits[0].totalCount, 3);
+      assert.equal(analysis.curatedHits[0].topAuthor.name, "Shane");
+      assert.equal(analysis.curatedHits[0].topAuthor.count, 3);
+
+      // Auto-discovered catchphrase catches Alex's repeated "roll for initiative everyone"
+      assert.ok(
+        analysis.autoCatchphrases.some(
+          (c) => c.name === "Alex" && c.phrase === "roll for initiative everyone" && c.count === 3
+        )
+      );
+    } finally {
+      wrapper.cleanup();
+    }
+  });
+
+  it("validates, adds, lists, and removes curated phrases", () => {
+    const added = addCuratedPhrase([], "why is no one talking");
+    assert.equal(added.added, true);
+    assert.deepEqual(added.phrases, ["why is no one talking"]);
+
+    const dup = addCuratedPhrase(added.phrases, "Why is no one talking?");
+    assert.ok(dup.error);
+
+    assert.deepEqual(listCuratedPhrases({ wrapped_phrases: added.phrases }), [
+      "why is no one talking",
+    ]);
+
+    const removed = removeCuratedPhrase(added.phrases, "why is no one talking");
+    assert.equal(removed.removed, true);
+    assert.deepEqual(removed.phrases, []);
+  });
+});
+
+describe("wrappedReactions runtime fetcher", () => {
+  it("fetches reactions politely, skips missing messages, sorts top 5, and caches within run", async () => {
+    let fetchCalls = 0;
+    const messageStore = new Map([
+      [
+        "m-1",
+        {
+          id: "m-1",
+          content: "Best joke of the year",
+          url: "https://discord.com/channels/g1/c1/m-1",
+          createdTimestamp: 1000,
+          reactions: {
+            cache: new Map([
+              ["😂", { count: 7, emoji: { name: "😂" } }],
+              ["⭐", { count: 3, emoji: { name: "⭐" } }],
+            ]),
+          },
+        },
+      ],
+      [
+        "m-2",
+        {
+          id: "m-2",
+          content: "Second best post",
+          url: "https://discord.com/channels/g1/c1/m-2",
+          createdTimestamp: 2000,
+          reactions: {
+            cache: new Map([["🔥", { count: 4, emoji: { name: "🔥" } }]]),
+          },
+        },
+      ],
+    ]);
+
+    const guild = {
+      id: "g1",
+      channels: {
+        cache: new Map([
+          [
+            "c1",
+            {
+              id: "c1",
+              messages: {
+                async fetch(id) {
+                  fetchCalls += 1;
+                  const msg = messageStore.get(id);
+                  if (!msg) {
+                    const err = new Error("Unknown Message");
+                    err.status = 404;
+                    throw err;
+                  }
+                  return msg;
+                },
+              },
+            },
+          ],
+        ]),
+      },
+    };
+
+    const result = await fetchTopReactedMessages({
+      guild,
+      candidates: [
+        { id: "m-2", channel_id: "c1", author_id: "u2", author_name: "Will", content: "Second best post", created_at: 2000 },
+        { id: "m-missing", channel_id: "c1", author_id: "u1", author_name: "Shane", content: "gone", created_at: 1500 },
+        { id: "m-1", channel_id: "c1", author_id: "u1", author_name: "Shane", content: "Best joke of the year", created_at: 1000 },
+        // Duplicate candidate id should be deduplicated within run
+        { id: "m-1", channel_id: "c1", author_id: "u1", author_name: "Shane", content: "Best joke of the year", created_at: 1000 },
+      ],
+      peopleMap: new Map([["u1", "Shane"], ["u2", "Will"]]),
+      delayMs: 0,
+    });
+
+    assert.equal(fetchCalls, 3);
+    assert.equal(result.items.length, 2);
+    assert.equal(result.items[0].id, "m-1");
+    assert.equal(result.items[0].totalReactions, 10);
+    assert.equal(result.items[0].authorName, "Shane");
+    assert.equal(result.items[0].jumpUrl, "https://discord.com/channels/g1/c1/m-1");
+    assert.equal(result.items[1].id, "m-2");
+    assert.equal(result.items[1].totalReactions, 4);
+  });
+});
+
+describe("wrappedRoast Gemini topic clustering and roast", () => {
+  it("parses structured topics JSON and generates a personality-framed roast", async () => {
+    const calls = [];
+    const geminiAI = {
+      AI2: {
+        models: {
+          async generateContent(req) {
+            calls.push(req);
+            if (req.config?.responseMimeType === "application/json") {
+              return {
+                candidates: [
+                  {
+                    content: {
+                      parts: [
+                        {
+                          text: JSON.stringify({
+                            topics: [
+                              { title: "Boardgame Nights", summary: "Endless Catan and Azul debates." },
+                              { title: "Pizza Toppings", summary: "Heated weekly pizza polls." },
+                            ],
+                          }),
+                        },
+                      ],
+                    },
+                  },
+                ],
+              };
+            }
+            return {
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      { thought: true, text: "internal reasoning should be stripped" },
+                      { text: "What a glorious year of boardgames and pizza, meatbags!" },
+                    ],
+                  },
+                },
+              ],
+            };
+          },
+        },
+      },
+    };
+
+    const result = await generateWrappedTopicsAndRoast({
+      geminiAI,
+      guildName: "Alpha Pub",
+      year: 2026,
+      personalityKey: "bender",
+      stats: { totalMessages: 42 },
+      wordsAnalysis: { topWords: [{ word: "pizza", count: 9 }], curatedHits: [], autoCatchphrases: [] },
+      monthlySamples: [
+        { month: "2026-01", label: "January", messages: [{ author: "Shane", content: "Let's play boardgames and order pizza tonight!" }] },
+      ],
+    });
+
+    assert.equal(calls.length, 2);
+    assert.equal(result.topics.length, 2);
+    assert.equal(result.topics[0].title, "Boardgame Nights");
+    assert.equal(result.roast, "What a glorious year of boardgames and pizza, meatbags!");
+    assert.ok(!result.roast.includes("internal reasoning"));
+  });
+
+  it("handles missing Gemini gracefully without throwing", async () => {
+    const result = await generateWrappedTopicsAndRoast({ geminiAI: null, guildName: "Alpha Pub", year: 2026 });
+    assert.deepEqual(result.topics, []);
+    assert.equal(result.roast, null);
+    assert.ok(result.fallback);
+    assert.deepEqual(parseTopicsJson("not json"), []);
+  });
+});
