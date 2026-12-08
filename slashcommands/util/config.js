@@ -26,7 +26,7 @@ const configsThatMatter = [
   {
     name: "randomResponsePercent",
     description:
-      "Default unprompted reply chance (%) for channels listed in /personality channels (overridden by /personality tune unprompted_chance)",
+      "Unprompted reply chance (%) for channels listed in /personality channels (synced with /personality tune unprompted_chance)",
   },
   {
     name: "markovLevel",

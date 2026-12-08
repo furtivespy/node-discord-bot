@@ -215,7 +215,7 @@ Admin: configure AI personality, tone knobs, and unprompted chat channels.
 - Source: `slashcommands/util/personality.js`
 - Category: chat
 - Permission: Administrator, ManageGuild, guild-only
-- Tests: `test/personalityConfig.test.js`
+- Tests: `test/personalityConfig.test.js`, `test/qaUnlock.test.js`
 - Subcommands: `set`, `view`, `reset`, `tune`, `channels add`, `channels remove`, `channels list`
 
 ## /ping
@@ -290,7 +290,7 @@ Alias for /personality (manage the bot's AI personality).
 - Source: `slashcommands/util/setpersonality.js`
 - Category: chat
 - Permission: Administrator, ManageGuild, guild-only
-- Tests: `test/guildConfigOverview.test.js`, `test/personalityConfig.test.js`, `test/personalityRoleFrame.test.js`
+- Tests: `test/guildConfigOverview.test.js`, `test/personalityConfig.test.js`, `test/personalityRoleFrame.test.js`, `test/qaUnlock.test.js`
 - Subcommands: `set`, `view`, `reset`
 
 ## /settings

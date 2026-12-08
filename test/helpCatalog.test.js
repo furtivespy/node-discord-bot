@@ -76,12 +76,13 @@ describe("help catalog", () => {
     const names = listed.map((c) => c.help.name);
 
     assert.ok(names.includes("help"));
-    assert.ok(names.includes("setpersonality"));
     assert.ok(names.includes("prompt"));
     assert.ok(names.includes("markov"));
     assert.ok(names.includes("wiki"));
     assert.ok(names.includes("roll"));
     assert.ok(names.includes("dadjoke"));
+    assert.ok(!names.includes("personality"));
+    assert.ok(!names.includes("setpersonality"));
     assert.ok(!names.includes("people"));
     assert.ok(!names.includes("settings"));
     assert.ok(!names.includes("statusupdate"));
@@ -97,7 +98,9 @@ describe("help catalog", () => {
     const view = resolveHelpView(slashcommands, viewer);
     const text = embedText(view.embed);
     assert.ok(text.includes("Mention me"));
-    assert.ok(text.includes("/setpersonality"));
+    assert.ok(text.includes("/prompt"));
+    assert.ok(!text.includes("/personality"));
+    assert.ok(!text.includes("/setpersonality"));
     assert.ok(text.includes("Chat"));
     assert.ok(text.includes("Fun"));
     assert.ok(text.includes("Lookups"));
@@ -340,7 +343,7 @@ describe("help catalog", () => {
     assert.ok(!text.includes("Available here"));
     assert.ok(!text.includes("Not set up on this server"));
     assert.ok(text.includes("/wiki"));
-    assert.ok(text.includes("/setpersonality"));
+    assert.ok(text.includes("/prompt"));
     assert.ok(view.embed.footer.text.includes("Live slash commands only"));
   });
 });

@@ -108,7 +108,11 @@ function commandIsAdmin(cmd) {
   const perms = commandJson(cmd).default_member_permissions;
   if (perms == null || perms === "0") return false;
   try {
-    return new PermissionsBitField(perms).has(PermissionsBitField.Flags.Administrator);
+    const bitfield = new PermissionsBitField(perms);
+    return (
+      bitfield.has(PermissionsBitField.Flags.Administrator) ||
+      bitfield.has(PermissionsBitField.Flags.ManageGuild)
+    );
   } catch {
     return false;
   }
