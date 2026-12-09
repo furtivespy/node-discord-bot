@@ -336,6 +336,9 @@ describe("wrappedStats words and catchphrase counter", () => {
 
   it("filters common conversational words, laughs, and elongated stopwords from topWords", () => {
     assert.equal(isStopword("going"), true);
+    assert.equal(isStopword("Going"), true);
+    assert.equal(isStopword(111), true);
+    assert.equal(isStopword(null), true);
     assert.equal(isStopword("gonna"), true);
     assert.equal(isStopword("something"), true);
     assert.equal(isStopword("hahahaha"), true);
@@ -411,6 +414,35 @@ describe("wrappedStats words and catchphrase counter", () => {
     assert.ok(!phrases.includes("elden ring"), "expected redundant 2-word sub-phrase to be shadowed");
     assert.ok(!phrases.includes("taco tuesday"), "expected single-message spam not to reach count 3");
     assert.ok(!phrases.includes("barbecue karaoke"), "expected non-adjacent content words not to bridge across stopwords");
+  });
+
+  it("shadows bigrams only against selected trigrams and replaces shadowed bigrams when a trigram enters", () => {
+    const messages = [];
+    // Bigram "elden ring" appears 5 times total (4 times inside "elden ring dlc", 1 time alone).
+    for (let i = 0; i < 4; i += 1) {
+      messages.push({ author_id: "u1", author_name: "Shane", is_bot: 0, content: "elden ring dlc" });
+    }
+    messages.push({ author_id: "u1", author_name: "Shane", is_bot: 0, content: "elden ring" });
+    // Two higher-count phrases fill topPhrasesLimit=2 when the trigram is outranked, or leave 1 slot for elden ring.
+    for (let i = 0; i < 7; i += 1) {
+      messages.push({ author_id: "u2", author_name: "Will", is_bot: 0, content: "boardgame night" });
+    }
+
+    // With limit=2: "boardgame night" (7) is #1, "elden ring" (5) enters as #2,
+    // then "elden ring dlc" (4, within 1.25x of 5) replaces its shadowed bigram as #2.
+    const replaced = analyzeWordsAndCatchphrases(messages, { topPhrasesLimit: 2 });
+    assert.deepEqual(
+      replaced.topPhrases.map((p) => p.phrase),
+      ["boardgame night", "elden ring dlc"]
+    );
+
+    // If "elden ring" appears 6 times (exceeds 4 * 1.25 = 5), it is NOT shadowed and keeps slot #2.
+    messages.push({ author_id: "u1", author_name: "Shane", is_bot: 0, content: "elden ring" });
+    const kept = analyzeWordsAndCatchphrases(messages, { topPhrasesLimit: 2 });
+    assert.deepEqual(
+      kept.topPhrases.map((p) => p.phrase),
+      ["boardgame night", "elden ring"]
+    );
   });
 });
 

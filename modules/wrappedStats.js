@@ -110,7 +110,7 @@ const STOPWORDS = new Set([
   // Common time, calendar, and number words
   "afternoon", "ago", "day", "days", "early", "eight", "evening", "first", "five", "four",
   "hour", "hours", "hundred", "last", "late", "later", "million", "minute", "minutes", "moment",
-  "month", "months", "morning", "next", "night", "nine", "second", "seconds", "seven", "six",
+  "month", "months", "morning", "next", "nine", "second", "seconds", "seven", "six",
   "soon", "ten", "third", "thousand", "three", "time", "times", "today", "tomorrow", "tonight",
   "two", "week", "weekend", "weeks", "year", "years", "yesterday",
 
@@ -139,13 +139,14 @@ const PHRASE_CONNECTORS = new Set([
 ]);
 
 function isStopword(word) {
-  if (!word) return true;
-  if (STOPWORDS.has(word)) return true;
-  if (LAUGH_OR_FILLER_RE.test(word)) return true;
-  if (/(.)\1{2,}/.test(word)) {
-    const collapsedOne = word.replace(/(.)\1{2,}/g, "$1");
+  if (typeof word !== "string" || !word) return true;
+  const normalized = word.toLowerCase();
+  if (STOPWORDS.has(normalized)) return true;
+  if (LAUGH_OR_FILLER_RE.test(normalized)) return true;
+  if (/(.)\1{2,}/.test(normalized)) {
+    const collapsedOne = normalized.replace(/(.)\1{2,}/g, "$1");
     if (STOPWORDS.has(collapsedOne) || LAUGH_OR_FILLER_RE.test(collapsedOne)) return true;
-    const collapsedTwo = word.replace(/(.)\1{2,}/g, "$1$1");
+    const collapsedTwo = normalized.replace(/(.)\1{2,}/g, "$1$1");
     if (STOPWORDS.has(collapsedTwo) || LAUGH_OR_FILLER_RE.test(collapsedTwo)) return true;
   }
   return false;
@@ -164,18 +165,12 @@ const TRIVIAL_CATCHPHRASES = new Set([
   "makes sense",
   "i think",
   "i know",
-  "i agree",
   "me too",
-  "you too",
-  "same here",
   "oh no",
   "oh nice",
   "no way",
-  "no problem",
   "for real",
   "see you",
-  "see ya",
-  "talk later",
   "happy birthday",
   "have fun",
   "good luck",
@@ -186,17 +181,17 @@ const TRIVIAL_CATCHPHRASES = new Set([
   "welcome back",
   "on my way",
   "let me know",
-  "not bad",
-  "too bad",
   "all good",
   "that works",
   "works for me",
   "fair enough",
-  "love it",
+  "same here",
+  "no problem",
   "nice one",
   "wait what",
   "how are you",
   "doing well",
+  "talk later",
 ]);
 
 const URL_RE = /https?:\/\/\S+/gi;
@@ -712,6 +707,11 @@ function analyzeWordsAndCatchphrases(
     // Extract recurring 2-word and 3-word phrases from adjacent tokens (deduped per message)
     // so stopwords don't glue unrelated words together and spammy single messages don't inflate counts.
     const seenPhrases = new Set();
+    const recordPhrase = (phrase) => {
+      if (TRIVIAL_CATCHPHRASES.has(phrase) || seenPhrases.has(phrase)) return;
+      seenPhrases.add(phrase);
+      phraseCounts.set(phrase, (phraseCounts.get(phrase) || 0) + 1);
+    };
     for (let i = 0; i < tokens.length - 1; i += 1) {
       if (!contentFlags[i]) continue;
       const a = tokens[i];
@@ -719,13 +719,7 @@ function analyzeWordsAndCatchphrases(
       // Adjacent content-word bigram: e.g. "elden ring", "boardgame night"
       if (contentFlags[i + 1]) {
         const b = tokens[i + 1];
-        if (a !== b) {
-          const bigram = `${a} ${b}`;
-          if (!TRIVIAL_CATCHPHRASES.has(bigram) && !seenPhrases.has(bigram)) {
-            seenPhrases.add(bigram);
-            phraseCounts.set(bigram, (phraseCounts.get(bigram) || 0) + 1);
-          }
-        }
+        if (a !== b) recordPhrase(`${a} ${b}`);
       }
 
       // 3-word phrase anchored by content words with a content word or short connector in the middle:
@@ -735,11 +729,7 @@ function analyzeWordsAndCatchphrases(
         const c = tokens[i + 2];
         const validMid = contentFlags[i + 1] || PHRASE_CONNECTORS.has(mid);
         if (validMid && a !== c && a !== mid && mid !== c) {
-          const trigram = `${a} ${mid} ${c}`;
-          if (!TRIVIAL_CATCHPHRASES.has(trigram) && !seenPhrases.has(trigram)) {
-            seenPhrases.add(trigram);
-            phraseCounts.set(trigram, (phraseCounts.get(trigram) || 0) + 1);
-          }
+          recordPhrase(`${a} ${mid} ${c}`);
         }
       }
     }
@@ -800,21 +790,39 @@ function analyzeWordsAndCatchphrases(
     .map(([phrase, count]) => ({ phrase, count, wordCount: phrase.split(" ").length }))
     .sort((a, b) => b.count - a.count || b.wordCount - a.wordCount || a.phrase.localeCompare(b.phrase));
 
-  // Prefer fuller 3-word phrases over redundant 2-word sub-phrases that mostly appear inside them.
-  const rankedTrigrams = rankedPhrases.filter((p) => p.wordCount > 2);
-  const topPhrases = [];
+  // Prefer fuller 3-word phrases over redundant 2-word sub-phrases, but only when
+  // the parent 3-word phrase is actually selected into topPhrases.
+  const isShadowedByTrigram = (bigram, trigram) =>
+    ` ${trigram.phrase} `.includes(` ${bigram.phrase} `) && bigram.count <= trigram.count * 1.25;
+
+  const selectedPhrases = [];
   for (const candidate of rankedPhrases) {
-    if (topPhrases.length >= topPhrasesLimit) break;
     if (candidate.wordCount === 2) {
-      const shadowed = rankedTrigrams.some(
-        (trigram) =>
-          ` ${trigram.phrase} `.includes(` ${candidate.phrase} `) &&
-          candidate.count <= trigram.count * 1.25
+      if (selectedPhrases.length >= topPhrasesLimit) continue;
+      const shadowed = selectedPhrases.some(
+        (selected) => selected.wordCount > 2 && isShadowedByTrigram(candidate, selected)
       );
       if (shadowed) continue;
+      selectedPhrases.push(candidate);
+      continue;
     }
-    topPhrases.push({ phrase: candidate.phrase, count: candidate.count });
+
+    const shadowedBigramCount = selectedPhrases.filter(
+      (selected) => selected.wordCount === 2 && isShadowedByTrigram(selected, candidate)
+    ).length;
+
+    if (selectedPhrases.length >= topPhrasesLimit && shadowedBigramCount === 0) continue;
+
+    if (shadowedBigramCount > 0) {
+      for (let i = selectedPhrases.length - 1; i >= 0; i -= 1) {
+        if (selectedPhrases[i].wordCount === 2 && isShadowedByTrigram(selectedPhrases[i], candidate)) {
+          selectedPhrases.splice(i, 1);
+        }
+      }
+    }
+    selectedPhrases.push(candidate);
   }
+  const topPhrases = selectedPhrases.map(({ phrase, count }) => ({ phrase, count }));
 
   const curatedHits = curatedTrackers
     .filter((t) => t.totalCount > 0)
@@ -1037,7 +1045,6 @@ export {
   MAX_CURATED_PHRASES,
   MAX_PHRASE_LENGTH,
   STOPWORDS,
-  TRIVIAL_CATCHPHRASES,
   addCuratedPhrase,
   analyzeWordsAndCatchphrases,
   formatHourUtc,

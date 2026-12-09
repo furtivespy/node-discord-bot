@@ -58,11 +58,6 @@ function formatStatsSummaryForRoast({ guildName, year, stats, wordsAnalysis, top
       `Top words: ${wordsAnalysis.topWords.slice(0, 8).map((w) => `${w.word} (${w.count})`).join(", ")}`
     );
   }
-  if (wordsAnalysis?.topPhrases?.length) {
-    lines.push(
-      `Overused phrases: ${wordsAnalysis.topPhrases.slice(0, 6).map((p) => `"${p.phrase}" (${p.count})`).join(", ")}`
-    );
-  }
   const catchphrases = [
     ...(wordsAnalysis?.curatedHits || []).slice(0, 3).map((h) =>
       `${h.topAuthor?.name || "Everyone"} said "${h.phrase}" ${h.totalCount} times`
