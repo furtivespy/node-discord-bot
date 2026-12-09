@@ -445,7 +445,7 @@ describe("/wrapped command", () => {
       },
       wordsAnalysis: {
         topWords: Array.from({ length: 10 }, (_, i) => ({ word: `longword${i}abcdef`, count: 100 - i })),
-        topPhrases: Array.from({ length: 5 }, (_, i) => ({ phrase: `recurring phrase number ${i} `.repeat(3), count: 50 - i })),
+        topPhrases: Array.from({ length: 10 }, (_, i) => ({ phrase: `recurring phrase number ${i} `.repeat(3), count: 50 - i })),
         curatedHits: Array.from({ length: 5 }, (_, i) => ({
           phrase: `curated running joke number ${i} `.repeat(3),
           totalCount: 100 - i,
