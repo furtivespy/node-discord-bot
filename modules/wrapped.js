@@ -375,7 +375,6 @@ async function generateGuildWrapped({
   const reactions = await reactionFetcher({
     guild,
     candidates,
-    peopleMap,
     limit: 5,
     maxFetches: maxReactionFetches || 40,
     delayMs,

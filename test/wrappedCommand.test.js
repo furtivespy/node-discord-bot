@@ -479,4 +479,52 @@ describe("/wrapped command", () => {
       "expected enforceCombinedEmbedLimit to never truncate a jump link mid-markdown"
     );
   });
+
+  it("uses server display names instead of /people real names in the Most Reacted embed", async () => {
+    const dbWrapper = createTestDb();
+    try {
+      dbWrapper.db
+        .prepare("INSERT INTO starboard (message, starMessage, startype) VALUES (?, ?, ?)")
+        .run("m1", "star-1", "⭐");
+
+      const client = mockClient({ dbWrapper });
+      const cmd = new Wrapped(client);
+
+      const previewIx = mockInteraction({
+        subcommand: "preview",
+        integers: { year: 2026 },
+      });
+      previewIx.guild.members.cache.set("u1", { displayName: "Captain Shane" });
+      previewIx.guild.channels.cache.set("c1", {
+        id: "c1",
+        messages: {
+          async fetch(id) {
+            if (id !== "m1") {
+              const err = new Error("Unknown Message");
+              err.status = 404;
+              throw err;
+            }
+            return {
+              id: "m1",
+              content: "why is no one talking in chat tonight",
+              url: "https://discord.com/channels/g1/c1/m1",
+              createdTimestamp: Date.UTC(2026, 4, 10, 20, 0, 0),
+              author: { id: "u1", globalName: "ShaneGlobal", username: "shane_user" },
+              reactions: {
+                cache: new Map([["😂", { count: 8, emoji: { name: "😂" } }]]),
+              },
+            };
+          },
+        },
+      });
+
+      await cmd.execute(previewIx);
+      const embeds = previewIx.replies[1].embeds;
+      const reactionsDesc = embeds[1].toJSON().description;
+      assert.match(reactionsDesc, /\*\*Captain Shane\*\*/);
+      assert.doesNotMatch(reactionsDesc, /\*\*Shane\*\*/);
+    } finally {
+      dbWrapper.cleanup();
+    }
+  });
 });

@@ -6,7 +6,6 @@
  * high-activity messages) and caches results ONLY for the duration of a single
  * Wrapped run.
  */
-import { resolveDisplayName } from "./wrappedStats.js";
 
 const DEFAULT_MAX_FETCHES = 40;
 const DEFAULT_DELAY_MS = 100;
@@ -14,6 +13,72 @@ const DEFAULT_TOP_LIMIT = 5;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function nonEmptyString(value) {
+  const trimmed = value != null ? String(value).trim() : "";
+  return trimmed || null;
+}
+
+function extractMemberDisplayName(member) {
+  return (
+    nonEmptyString(member?.displayName) ||
+    nonEmptyString(member?.nickname) ||
+    nonEmptyString(member?.user?.displayName) ||
+    nonEmptyString(member?.user?.globalName) ||
+    nonEmptyString(member?.user?.username) ||
+    null
+  );
+}
+
+async function resolveServerAuthorName({
+  authorId,
+  discordMessage,
+  guild,
+  candidate,
+  memberCache = new Map(),
+  delayMs = DEFAULT_DELAY_MS,
+  onMemberFetch = null,
+} = {}) {
+  const id = nonEmptyString(authorId) || "";
+
+  const messageMemberName = extractMemberDisplayName(discordMessage?.member);
+  if (messageMemberName) return messageMemberName;
+
+  if (id && typeof guild?.members?.cache?.get === "function") {
+    const cachedMemberName = extractMemberDisplayName(guild.members.cache.get(id));
+    if (cachedMemberName) return cachedMemberName;
+  }
+
+  if (id && typeof guild?.members?.fetch === "function") {
+    let member;
+    if (memberCache.has(id)) {
+      member = memberCache.get(id);
+    } else {
+      if (typeof onMemberFetch === "function") {
+        await onMemberFetch(delayMs);
+      }
+      try {
+        member = await guild.members.fetch(id);
+      } catch {
+        member = null;
+      }
+      memberCache.set(id, member || null);
+    }
+    const fetchedMemberName = extractMemberDisplayName(member);
+    if (fetchedMemberName) return fetchedMemberName;
+  }
+
+  const archivedName = nonEmptyString(candidate?.author_name);
+  if (archivedName) return archivedName;
+
+  const userName =
+    nonEmptyString(discordMessage?.author?.displayName) ||
+    nonEmptyString(discordMessage?.author?.globalName) ||
+    nonEmptyString(discordMessage?.author?.username);
+  if (userName) return userName;
+
+  return id ? `<@${id}>` : "Unknown";
 }
 
 function summarizeMessageReactions(discordMessage) {
@@ -62,7 +127,6 @@ async function resolveChannel(guild, channelId, channelCache) {
 async function fetchTopReactedMessages({
   guild,
   candidates = [],
-  peopleMap = new Map(),
   limit = DEFAULT_TOP_LIMIT,
   maxFetches = DEFAULT_MAX_FETCHES,
   delayMs = DEFAULT_DELAY_MS,
@@ -70,6 +134,7 @@ async function fetchTopReactedMessages({
 } = {}) {
   const runMessageCache = new Map();
   const runChannelCache = new Map();
+  const runMemberCache = new Map();
   const deduped = [];
   const seen = new Set();
 
@@ -131,21 +196,16 @@ async function fetchTopReactedMessages({
     if (totalReactions <= 0) continue;
 
     const authorId = candidate.author_id || discordMessage.author?.id;
-    const authorName = resolveDisplayName(
-      authorId,
-      candidate.author_name || discordMessage.author?.globalName || discordMessage.author?.username,
-      peopleMap,
-      guild?.members?.cache
-    );
     const content = String(discordMessage.content || candidate.content || "").trim();
     const jumpUrl =
       discordMessage.url || buildJumpUrl(guild?.id || "0", candidate.channel_id, candidate.id);
 
     scored.push({
+      candidate,
+      discordMessage,
       id: candidate.id,
       channelId: candidate.channel_id,
       authorId,
-      authorName,
       content,
       totalReactions,
       topEmojis,
@@ -156,8 +216,41 @@ async function fetchTopReactedMessages({
 
   scored.sort((a, b) => b.totalReactions - a.totalReactions || b.createdAt - a.createdAt);
 
+  const topEntries = scored.slice(0, Math.max(0, limit));
+  let memberFetches = 0;
+  const onMemberFetch = async (waitMs) => {
+    if (memberFetches > 0 && waitMs > 0) {
+      await sleep(waitMs);
+    }
+    memberFetches += 1;
+  };
+
+  const items = [];
+  for (const entry of topEntries) {
+    const authorName = await resolveServerAuthorName({
+      authorId: entry.authorId,
+      discordMessage: entry.discordMessage,
+      guild,
+      candidate: entry.candidate,
+      memberCache: runMemberCache,
+      delayMs,
+      onMemberFetch,
+    });
+    items.push({
+      id: entry.id,
+      channelId: entry.channelId,
+      authorId: entry.authorId,
+      authorName,
+      content: entry.content,
+      totalReactions: entry.totalReactions,
+      topEmojis: entry.topEmojis,
+      jumpUrl: entry.jumpUrl,
+      createdAt: entry.createdAt,
+    });
+  }
+
   return {
-    items: scored.slice(0, limit),
+    items,
     fetchedCount,
     candidateCount: deduped.length,
   };
@@ -168,6 +261,8 @@ export {
   DEFAULT_MAX_FETCHES,
   DEFAULT_TOP_LIMIT,
   buildJumpUrl,
+  extractMemberDisplayName,
   fetchTopReactedMessages,
+  resolveServerAuthorName,
   summarizeMessageReactions,
 };
