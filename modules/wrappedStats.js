@@ -35,33 +35,129 @@ const WEEKDAY_NAMES = [
 ];
 
 const STOPWORDS = new Set([
-  "a", "about", "above", "after", "again", "against", "all", "also", "am", "an",
-  "and", "any", "are", "aren", "arent", "as", "at", "back", "be", "because",
-  "been", "before", "being", "below", "between", "both", "but", "by", "can",
-  "cant", "cannot", "could", "couldnt", "did", "didn", "didnt", "do", "does",
-  "doesn", "doesnt", "doing", "don", "dont", "down", "during", "each", "even",
-  "ever", "few", "for", "from", "further", "get", "gets", "getting", "got",
-  "had", "hadnt", "has", "hasnt", "have", "havent", "having", "he", "hed",
-  "hell", "her", "here", "heres", "hers", "herself", "hes", "him", "himself",
-  "his", "how", "hows", "http", "https", "id", "if", "ill", "im", "in", "into",
-  "is", "isnt", "it", "its", "itself", "ive", "just", "know", "like", "ll",
-  "make", "may", "me", "might", "more", "most", "much", "must", "my", "myself",
-  "need", "no", "nor", "not", "now", "of", "off", "oh", "ok", "okay", "on",
-  "once", "one", "only", "or", "other", "ought", "our", "ours", "ourselves",
-  "out", "over", "own", "really", "re", "right", "said", "same", "say", "see",
-  "she", "shed", "shell", "shes", "should", "shouldnt", "so", "some", "still",
-  "such", "sure", "take", "than", "that", "thats", "the", "their", "theirs",
-  "them", "themselves", "then", "there", "theres", "these", "they", "theyd",
-  "theyll", "theyre", "theyve", "think", "this", "those", "though", "through",
-  "time", "to", "too", "under", "until", "up", "us", "ve", "very", "want",
-  "was", "wasnt", "way", "we", "wed", "well", "were", "werent", "weve", "what",
-  "whats", "when", "whens", "where", "wheres", "which", "while", "who", "whos",
-  "whom", "why", "whys", "will", "with", "wont", "would", "wouldnt", "www",
-  "yeah", "yep", "yes", "yet", "you", "youd", "youll", "your", "youre", "yours",
-  "yourself", "yourselves", "youve", "lol", "lmao", "haha", "hahaha", "omg",
-  "idk", "imo", "tbh", "btw", "com", "org", "net", "gif", "png", "jpg", "jpeg",
-  "webp", "image", "tenor", "giphy", "discord", "discordapp", "cdn",
+  // Articles, pronouns, determiners, prepositions, conjunctions, auxiliaries
+  "a", "about", "above", "across", "after", "again", "against", "ain", "aint", "all",
+  "almost", "alone", "along", "already", "also", "although", "always", "am", "among", "an",
+  "and", "another", "any", "anybody", "anyone", "anything", "anyway", "anyways", "anywhere", "are",
+  "aren", "arent", "around", "as", "at", "away", "back", "be", "became", "because",
+  "become", "becomes", "becoming", "been", "before", "behind", "being", "below", "beside", "between",
+  "beyond", "both", "but", "by", "can", "cannot", "cant", "could", "coulda", "couldnt",
+  "did", "didn", "didnt", "do", "does", "doesn", "doesnt", "doing", "don", "done",
+  "dont", "down", "during", "each", "either", "else", "enough", "etc", "even", "ever",
+  "every", "everybody", "everyone", "everything", "everywhere", "except", "few", "for", "from", "further",
+  "had", "hadnt", "has", "hasnt", "have", "havent", "having", "he", "hed", "hell",
+  "her", "here", "heres", "hers", "herself", "hes", "him", "himself", "his", "how",
+  "however", "hows", "i", "id", "if", "ill", "im", "in", "inside", "instead", "into",
+  "is", "isnt", "it", "its", "itself", "ive", "just", "least", "less", "ll",
+  "many", "may", "maybe", "me", "meanwhile", "might", "mightnt", "more", "most", "mostly",
+  "much", "must", "musta", "mustnt", "my", "myself", "neither", "never", "no", "nobody",
+  "none", "nor", "not", "nothing", "now", "nowhere", "of", "off", "often", "on",
+  "once", "one", "only", "onto", "or", "other", "others", "otherwise", "ought", "oughta",
+  "our", "ours", "ourselves", "out", "outside", "outta", "over", "own", "per", "perhaps",
+  "plus", "rather", "re", "same", "several", "shall", "shant", "she", "shed", "shell",
+  "shes", "should", "shoulda", "shouldnt", "since", "so", "some", "somebody", "someone", "something",
+  "sometimes", "somewhere", "still", "such", "than", "that", "thats", "the", "their", "theirs",
+  "them", "themselves", "then", "there", "therefore", "theres", "these", "they", "theyd", "theyll",
+  "theyre", "theyve", "this", "tho", "those", "though", "through", "thru", "thus", "til",
+  "till", "to", "too", "toward", "towards", "under", "unless", "until", "up", "upon",
+  "us", "usually", "ve", "very", "via", "was", "wasnt", "we", "wed", "well",
+  "were", "werent", "weve", "what", "whatever", "whats", "when", "whenever", "whens", "where",
+  "wheres", "whether", "which", "while", "who", "whoever", "whole", "whom", "whos", "whose",
+  "why", "whys", "will", "with", "within", "without", "wont", "would", "woulda", "wouldnt",
+  "yall", "yet", "you", "youd", "youll", "your", "youre", "yours", "yourself", "yourselves",
+  "youve",
+
+  // Common conversational verbs & inflections
+  "ask", "asked", "asking", "asks", "believe", "believed", "believes", "believing", "bring", "bringing",
+  "brings", "brought", "call", "called", "calling", "calls", "came", "change", "changed", "changes",
+  "changing", "check", "checked", "checking", "checks", "come", "comes", "coming", "dunno", "feel",
+  "feeling", "feels", "felt", "find", "finding", "finds", "found", "gave", "get", "gets",
+  "getting", "gimme", "give", "given", "gives", "giving", "go", "goes", "going", "gone",
+  "gonna", "got", "gotta", "gotten", "guess", "guessed", "guessing", "guesses", "happen", "happened",
+  "happening", "happens", "hear", "heard", "hearing", "hears", "held", "help", "helped", "helping",
+  "helps", "hold", "holding", "holds", "hope", "hoped", "hopes", "hoping", "keep", "keeping",
+  "keeps", "kept", "knew", "know", "knowing", "known", "knows", "leave", "leaves", "leaving",
+  "left", "lemme", "let", "lets", "letting", "like", "liked", "likes", "liking", "live",
+  "lived", "lives", "living", "look", "looked", "looking", "looks", "lose", "loses", "losing",
+  "lost", "made", "make", "makes", "making", "mean", "meaning", "means", "meant", "meet",
+  "meeting", "meets", "met", "move", "moved", "moves", "moving", "need", "needed", "needing",
+  "needs", "paid", "pay", "paying", "pays", "play", "played", "playing", "plays", "put",
+  "puts", "putting", "ran", "read", "reading", "reads", "remember", "remembered", "remembering", "remembers",
+  "run", "running", "runs", "said", "sat", "saw", "say", "saying", "says", "see",
+  "seeing", "seem", "seemed", "seeming", "seems", "seen", "sees", "send", "sending", "sends",
+  "sent", "set", "sets", "setting", "show", "showed", "showing", "shown", "shows", "sit",
+  "sits", "sitting", "spend", "spending", "spends", "spent", "stand", "standing", "stands", "start",
+  "started", "starting", "starts", "stay", "stayed", "staying", "stays", "stood", "stop", "stopped",
+  "stopping", "stops", "take", "taken", "takes", "taking", "tell", "telling", "tells", "think",
+  "thinking", "thinks", "thought", "told", "took", "tried", "tries", "try", "trying", "turn",
+  "turned", "turning", "turns", "use", "used", "uses", "using", "wait", "waited", "waiting",
+  "waits", "wanna", "want", "wanted", "wanting", "wants", "watch", "watched", "watching", "watches",
+  "went", "wish", "wished", "wishes", "wishing", "work", "worked", "working", "works",
+
+  // Common filler adjectives, adverbs, quantifiers, and generic nouns
+  "actually", "apparently", "awesome", "bad", "barely", "basically", "best", "bet", "better", "big",
+  "bit", "bro", "case", "certainly", "channel", "chat", "completely", "cool", "couple", "definitely",
+  "dude", "easy", "end", "especially", "exact", "exactly", "fact", "fair", "false", "fine",
+  "folks", "free", "full", "fun", "good", "great", "guy", "guys", "half", "hard",
+  "hardly", "high", "honestly", "idea", "kind", "kinda", "line", "link", "literally", "little",
+  "long", "lot", "lots", "low", "man", "men", "message", "name", "nearly", "new",
+  "nice", "number", "obviously", "old", "part", "people", "person", "place", "point", "possibly",
+  "post", "pretty", "probably", "question", "quite", "real", "really", "reason", "right", "seriously",
+  "server", "short", "side", "simply", "small", "sort", "sorta", "stuff", "super", "sure",
+  "sweet", "thing", "things", "totally", "true", "type", "valid", "video", "way", "ways",
+  "word", "words", "worse", "worst",
+
+  // Common time, calendar, and number words
+  "afternoon", "ago", "day", "days", "early", "eight", "evening", "first", "five", "four",
+  "hour", "hours", "hundred", "last", "late", "later", "million", "minute", "minutes", "moment",
+  "month", "months", "morning", "next", "nine", "second", "seconds", "seven", "six",
+  "soon", "ten", "third", "thousand", "three", "time", "times", "today", "tomorrow", "tonight",
+  "two", "week", "weekend", "weeks", "year", "years", "yesterday",
+
+  // Common chat interjections, greetings, reactions, and internet slang
+  "afaik", "ahh", "aight", "alright", "brb", "bruh", "btw", "bye", "cause", "cos",
+  "cuz", "cya", "def", "fyi", "ggs", "gtg", "haha", "hahaha", "hahahaha", "heh",
+  "hehe", "hello", "hey", "hiya", "hmm", "hmmm", "howdy", "idk", "ight", "iirc",
+  "imho", "imo", "lmao", "lmfao", "lol", "lols", "lul", "meh", "nah", "ngl",
+  "nope", "nvm", "obv", "oh", "ok", "okay", "omg", "omfg", "oof", "ooh",
+  "oops", "please", "pls", "plz", "prob", "probs", "rip", "rofl", "smh", "sorry",
+  "sry", "sup", "tbf", "tbh", "thank", "thanks", "thx", "ttyl", "ugh", "uhh",
+  "umm", "welcome", "whoa", "whoops", "woah", "wow", "wtf", "wth", "yay", "yea",
+  "yeah", "yeh", "yep", "yes", "yup",
+
+  // URL, file extension, and Discord markup noise
+  "amp", "attachments", "cdn", "com", "discord", "discordapp", "gif", "giphy", "htm", "html",
+  "http", "https", "image", "img", "imgur", "jpeg", "jpg", "media", "mov", "mp3",
+  "mp4", "net", "org", "pdf", "png", "reddit", "svg", "tenor", "twitter", "utm",
+  "webm", "webp", "www", "youtu", "youtube",
 ]);
+
+const LAUGH_OR_FILLER_RE = /^(?:(?:a?ha){2,}h*|(?:he){2,}h*|lo+l(?:o+l)*|lmf?a+o+|hm+|uh+|um+|ah+|oh+|eh+|er+)$/;
+
+const PHRASE_CONNECTORS = new Set([
+  "a", "an", "and", "at", "by", "for", "from", "in", "into", "of", "on", "or", "the", "to", "with",
+]);
+
+function matchesStopword(word) {
+  return STOPWORDS.has(word) || LAUGH_OR_FILLER_RE.test(word);
+}
+
+function isStopword(word) {
+  if (typeof word !== "string") return true;
+  const normalized = word.trim().toLowerCase();
+  if (!normalized || matchesStopword(normalized)) return true;
+  if (/(.)\1{2,}/.test(normalized)) {
+    return (
+      matchesStopword(normalized.replace(/(.)\1{2,}/g, "$1")) ||
+      matchesStopword(normalized.replace(/(.)\1{2,}/g, "$1$1"))
+    );
+  }
+  return false;
+}
+
+function isContentWord(tok) {
+  return tok.length >= 3 && !/^\d+$/.test(tok) && !isStopword(tok);
+}
 
 const TRIVIAL_CATCHPHRASES = new Set([
   "good morning",
@@ -79,6 +175,26 @@ const TRIVIAL_CATCHPHRASES = new Set([
   "for real",
   "see you",
   "happy birthday",
+  "have fun",
+  "good luck",
+  "good job",
+  "good call",
+  "good point",
+  "well done",
+  "welcome back",
+  "on my way",
+  "let me know",
+  "all good",
+  "that works",
+  "works for me",
+  "fair enough",
+  "same here",
+  "no problem",
+  "nice one",
+  "wait what",
+  "how are you",
+  "doing well",
+  "talk later",
 ]);
 
 const URL_RE = /https?:\/\/\S+/gi;
@@ -549,13 +665,13 @@ function analyzeWordsAndCatchphrases(
     peopleMap = new Map(),
     guildMembersCache = null,
     topWordsLimit = 10,
-    topPhrasesLimit = 5,
+    topPhrasesLimit = 10,
     topCatchphrasesLimit = 5,
     minAutoCatchphraseCount = 3,
   } = {}
 ) {
   const wordCounts = new Map();
-  const bigramCounts = new Map();
+  const phraseCounts = new Map();
   const authorPhraseBuckets = new Map(); // authorId -> Map(fuzzyKey -> { count, samples: Map(norm -> count), authorName })
   const curatedTrackers = curatedPhrases
     .map((phrase) => String(phrase || "").trim())
@@ -583,21 +699,42 @@ function analyzeWordsAndCatchphrases(
     if (!norm) continue;
 
     const tokens = norm.split(" ").filter(Boolean);
-    const contentWords = tokens.filter(
-      (tok) => tok.length >= 3 && !/^\d+$/.test(tok) && !STOPWORDS.has(tok)
-    );
+    const contentFlags = tokens.map((tok) => isContentWord(tok));
 
-    for (const word of contentWords) {
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (!contentFlags[i]) continue;
+      const word = tokens[i];
       wordCounts.set(word, (wordCounts.get(word) || 0) + 1);
     }
 
-    for (let i = 0; i < contentWords.length - 1; i += 1) {
-      const a = contentWords[i];
-      const b = contentWords[i + 1];
-      if (a === b) continue;
-      const bigram = `${a} ${b}`;
-      if (TRIVIAL_CATCHPHRASES.has(bigram)) continue;
-      bigramCounts.set(bigram, (bigramCounts.get(bigram) || 0) + 1);
+    // Extract recurring 2-word and 3-word phrases from adjacent tokens (deduped per message)
+    // so stopwords don't glue unrelated words together and spammy single messages don't inflate counts.
+    const seenPhrases = new Set();
+    const recordPhrase = (phrase) => {
+      if (TRIVIAL_CATCHPHRASES.has(phrase) || seenPhrases.has(phrase)) return;
+      seenPhrases.add(phrase);
+      phraseCounts.set(phrase, (phraseCounts.get(phrase) || 0) + 1);
+    };
+    for (let i = 0; i < tokens.length - 1; i += 1) {
+      if (!contentFlags[i]) continue;
+      const a = tokens[i];
+
+      // Adjacent content-word bigram: e.g. "elden ring", "boardgame night"
+      if (contentFlags[i + 1]) {
+        const b = tokens[i + 1];
+        if (a !== b) recordPhrase(`${a} ${b}`);
+      }
+
+      // 3-word phrase anchored by content words with a content word or short connector in the middle:
+      // e.g. "roll for initiative", "elden ring dlc", "cup of coffee"
+      if (i + 2 < tokens.length && contentFlags[i + 2]) {
+        const mid = tokens[i + 1];
+        const c = tokens[i + 2];
+        const validMid = contentFlags[i + 1] || PHRASE_CONNECTORS.has(mid);
+        if (validMid && a !== c && a !== mid && mid !== c) {
+          recordPhrase(`${a} ${mid} ${c}`);
+        }
+      }
     }
 
     // Curated phrase matching (lazy-cache fuzzy key once per message across all trackers)
@@ -651,11 +788,67 @@ function analyzeWordsAndCatchphrases(
     .slice(0, topWordsLimit)
     .map(([word, count]) => ({ word, count }));
 
-  const topPhrases = [...bigramCounts.entries()]
+  const rankedPhrases = [...phraseCounts.entries()]
     .filter(([, count]) => count >= 3)
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, topPhrasesLimit)
-    .map(([phrase, count]) => ({ phrase, count }));
+    .map(([phrase, count]) => ({ phrase, count, wordCount: phrase.split(" ").length }))
+    .sort((a, b) => b.count - a.count || b.wordCount - a.wordCount || a.phrase.localeCompare(b.phrase));
+
+  // Prefer fuller 3-word phrases over redundant 2-word sub-phrases, but only when
+  // the parent 3-word phrase is actually selected into topPhrases. Re-select in rank
+  // order whenever shadowed bigrams are excluded so freed slots backfill cleanly.
+  const isShadowedByTrigram = (bigram, trigram) =>
+    ` ${trigram.phrase} `.includes(` ${bigram.phrase} `) && bigram.count <= trigram.count * 1.25;
+
+  const excludedBigrams = new Set();
+  let selectedPhrases = [];
+  while (true) {
+    selectedPhrases = [];
+    for (const candidate of rankedPhrases) {
+      if (selectedPhrases.length >= topPhrasesLimit) break;
+      if (candidate.wordCount === 2 && excludedBigrams.has(candidate.phrase)) continue;
+      selectedPhrases.push(candidate);
+    }
+
+    let changed = false;
+    for (const selected of selectedPhrases) {
+      if (selected.wordCount <= 2) continue;
+      for (const candidate of rankedPhrases) {
+        if (
+          candidate.wordCount === 2 &&
+          !excludedBigrams.has(candidate.phrase) &&
+          isShadowedByTrigram(candidate, selected)
+        ) {
+          excludedBigrams.add(candidate.phrase);
+          changed = true;
+        }
+      }
+    }
+
+    if (!changed) {
+      for (let idx = 0; idx < rankedPhrases.length; idx += 1) {
+        const candidate = rankedPhrases[idx];
+        if (candidate.wordCount <= 2 || selectedPhrases.includes(candidate)) continue;
+        const shadowedSelected = selectedPhrases.filter(
+          (selected) => selected.wordCount === 2 && isShadowedByTrigram(selected, candidate)
+        );
+        if (shadowedSelected.length === 0) continue;
+        const shadowedSet = new Set(shadowedSelected.map((b) => b.phrase));
+        const rankBeforeCandidate = rankedPhrases
+          .slice(0, idx)
+          .filter(
+            (p) => !(p.wordCount === 2 && (excludedBigrams.has(p.phrase) || shadowedSet.has(p.phrase)))
+          ).length;
+        if (rankBeforeCandidate < topPhrasesLimit) {
+          for (const phrase of shadowedSet) excludedBigrams.add(phrase);
+          changed = true;
+          break;
+        }
+      }
+    }
+
+    if (!changed) break;
+  }
+  const topPhrases = selectedPhrases.map(({ phrase, count }) => ({ phrase, count }));
 
   const curatedHits = curatedTrackers
     .filter((t) => t.totalCount > 0)
@@ -883,6 +1076,7 @@ export {
   formatHourUtc,
   formatMonthLabel,
   fuzzyPhraseKey,
+  isStopword,
   listCuratedPhrases,
   normalizePhrase,
   phrasesFuzzyMatch,

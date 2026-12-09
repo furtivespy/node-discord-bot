@@ -234,7 +234,7 @@ function buildWordsEmbed({ year, wordsAnalysis }) {
       .join("\n");
     embed.addFields({
       name: "🔁 Recurring Phrases",
-      value: truncateMultiline(phraseText, 800),
+      value: truncateMultiline(phraseText, 900),
     });
   }
 

@@ -8,6 +8,7 @@ import {
   addCuratedPhrase,
   analyzeWordsAndCatchphrases,
   fuzzyPhraseKey,
+  isStopword,
   listCuratedPhrases,
   normalizePhrase,
   phrasesFuzzyMatch,
@@ -331,6 +332,136 @@ describe("wrappedStats words and catchphrase counter", () => {
     const removed = removeCuratedPhrase(added.phrases, "why is no one talking");
     assert.equal(removed.removed, true);
     assert.deepEqual(removed.phrases, []);
+  });
+
+  it("filters common conversational words, laughs, and elongated stopwords from topWords", () => {
+    assert.equal(isStopword("going"), true);
+    assert.equal(isStopword("Going"), true);
+    assert.equal(isStopword(111), true);
+    assert.equal(isStopword(null), true);
+    assert.equal(isStopword("gonna"), true);
+    assert.equal(isStopword("something"), true);
+    assert.equal(isStopword("hahahaha"), true);
+    assert.equal(isStopword("ahahaha"), true);
+    assert.equal(isStopword("loooool"), true);
+    assert.equal(isStopword("lmaooo"), true);
+    assert.equal(isStopword("yeaaaah"), true);
+    assert.equal(isStopword("goooood"), true);
+    assert.equal(isStopword("catan"), false);
+    assert.equal(isStopword("pizzzza"), false);
+
+    const messages = [
+      { author_id: "u1", author_name: "Shane", is_bot: 0, content: "gonna be pretty good today guys hahahaha yeaaaah catan" },
+      { author_id: "u1", author_name: "Shane", is_bot: 0, content: "really think something is going to happen tonight loooool catan" },
+      { author_id: "u2", author_name: "Will", is_bot: 0, content: "actually maybe people want good stuff tomorrow lmaooo catan" },
+      { author_id: "u2", author_name: "Will", is_bot: 0, content: "thanks everyone see ya later goooood espresso" },
+    ];
+    const analysis = analyzeWordsAndCatchphrases(messages);
+    const words = analysis.topWords.map((w) => w.word);
+    assert.deepEqual(words, ["catan", "espresso"]);
+  });
+
+  it("extracts up to 10 recurring 2-word and 3-word phrases without cross-stopword noise or sub-phrase clutter", () => {
+    const phraseSeeds = [
+      "elden ring dlc",
+      "roll for initiative",
+      "brass birmingham",
+      "catan expansion",
+      "cup of coffee",
+      "terraforming mars",
+      "wingspan tournament",
+      "sushi burrito",
+      "draft beer",
+      "spicy ramen",
+      "pickleball league",
+    ];
+    const messages = [];
+    // Give the first 10 phrases 4 occurrences each and the 11th phrase 3 occurrences.
+    phraseSeeds.forEach((phrase, idx) => {
+      const repeat = idx < 10 ? 4 : 3;
+      for (let i = 0; i < repeat; i += 1) {
+        messages.push({
+          author_id: `u${(i % 2) + 1}`,
+          author_name: i % 2 === 0 ? "Shane" : "Will",
+          is_bot: 0,
+          content: `we are going to have ${phrase} tonight`,
+        });
+      }
+    });
+    // Add one spam message repeating a phrase 5 times in a single message (must only count once).
+    messages.push({
+      author_id: "u1",
+      author_name: "Shane",
+      is_bot: 0,
+      content: "taco tuesday taco tuesday taco tuesday taco tuesday taco tuesday",
+    });
+    // Add messages where two content words are separated by non-connector stopwords (must not glue into a phrase).
+    for (let i = 0; i < 4; i += 1) {
+      messages.push({
+        author_id: "u2",
+        author_name: "Will",
+        is_bot: 0,
+        content: "barbecue was really super awesome tonight and then karaoke",
+      });
+    }
+
+    const analysis = analyzeWordsAndCatchphrases(messages);
+    assert.equal(analysis.topPhrases.length, 10);
+    const phrases = analysis.topPhrases.map((p) => p.phrase);
+    assert.ok(phrases.includes("elden ring dlc"), "expected 3-word content phrase");
+    assert.ok(phrases.includes("roll for initiative"), "expected 3-word connector phrase");
+    assert.ok(phrases.includes("cup of coffee"), "expected 3-word connector phrase");
+    assert.ok(!phrases.includes("elden ring"), "expected redundant 2-word sub-phrase to be shadowed");
+    assert.ok(!phrases.includes("taco tuesday"), "expected single-message spam not to reach count 3");
+    assert.ok(!phrases.includes("barbecue karaoke"), "expected non-adjacent content words not to bridge across stopwords");
+  });
+
+  it("shadows bigrams only against selected trigrams and backfills freed slots in rank order", () => {
+    const pushRepeated = (list, content, count) => {
+      for (let i = 0; i < count; i += 1) {
+        list.push({ author_id: "u1", author_name: "Shane", is_bot: 0, content });
+      }
+    };
+
+    // Case 1: An unselected count-4 trigram must NOT shadow a count-5 bigram when
+    // competing count-5 phrases keep the trigram out of topPhrasesLimit=2.
+    const unselectedTrigramMsgs = [];
+    pushRepeated(unselectedTrigramMsgs, "elden ring dlc", 4);
+    pushRepeated(unselectedTrigramMsgs, "elden ring", 1); // total "elden ring" = 5
+    pushRepeated(unselectedTrigramMsgs, "spicy ramen", 5);
+    pushRepeated(unselectedTrigramMsgs, "taco tuesday", 5);
+    const keptOverUnselected = analyzeWordsAndCatchphrases(unselectedTrigramMsgs, { topPhrasesLimit: 2 });
+    assert.deepEqual(
+      keptOverUnselected.topPhrases.map((p) => p.phrase),
+      ["elden ring", "spicy ramen"]
+    );
+
+    // Case 2: When a count-4 trigram evicts TWO shadowed count-5 bigrams at topPhrasesLimit=3,
+    // a skipped count-5 phrase ("taco tuesday") fills the freed slot in rank order instead of
+    // under-filling or promoting a count-3 phrase ("zebra cake").
+    const twoBigramEvictionMsgs = [];
+    pushRepeated(twoBigramEvictionMsgs, "alpha beta gamma", 4);
+    pushRepeated(twoBigramEvictionMsgs, "alpha beta", 1); // total "alpha beta" = 5
+    pushRepeated(twoBigramEvictionMsgs, "beta gamma", 1); // total "beta gamma" = 5
+    pushRepeated(twoBigramEvictionMsgs, "boardgame night", 7);
+    pushRepeated(twoBigramEvictionMsgs, "taco tuesday", 5);
+    pushRepeated(twoBigramEvictionMsgs, "zebra cake", 3);
+    const backfilled = analyzeWordsAndCatchphrases(twoBigramEvictionMsgs, { topPhrasesLimit: 3 });
+    assert.deepEqual(
+      backfilled.topPhrases.map((p) => p.phrase),
+      ["boardgame night", "taco tuesday", "alpha beta gamma"]
+    );
+
+    // Case 3: A bigram exceeding 1.25x its parent trigram count is NOT shadowed.
+    const independentBigramMsgs = [];
+    pushRepeated(independentBigramMsgs, "elden ring dlc", 4);
+    pushRepeated(independentBigramMsgs, "elden ring", 2); // total 6 > 4 * 1.25
+    pushRepeated(independentBigramMsgs, "boardgame night", 7);
+    const independent = analyzeWordsAndCatchphrases(independentBigramMsgs, { topPhrasesLimit: 2 });
+    assert.deepEqual(
+      independent.topPhrases.map((p) => p.phrase),
+      ["boardgame night", "elden ring"]
+    );
   });
 });
 
