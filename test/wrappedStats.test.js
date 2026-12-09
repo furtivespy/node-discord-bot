@@ -527,13 +527,13 @@ describe("wrappedReactions runtime fetcher", () => {
     const result = await fetchTopReactedMessages({
       guild,
       candidates: [
-        { id: "m-2", channel_id: "c1", author_id: "u2", author_name: "Will", content: "Second best post", created_at: 2000 },
-        { id: "m-missing", channel_id: "c1", author_id: "u1", author_name: "Shane", content: "gone", created_at: 1500 },
-        { id: "m-1", channel_id: "c1", author_id: "u1", author_name: "Shane", content: "Best joke of the year", created_at: 1000 },
+        { id: "m-2", channel_id: "c1", author_id: "u2", author_name: "will_server", content: "Second best post", created_at: 2000 },
+        { id: "m-missing", channel_id: "c1", author_id: "u1", author_name: "shane_server", content: "gone", created_at: 1500 },
+        { id: "m-1", channel_id: "c1", author_id: "u1", author_name: "shane_server", content: "Best joke of the year", created_at: 1000 },
         // Duplicate candidate id should be deduplicated within run
-        { id: "m-1", channel_id: "c1", author_id: "u1", author_name: "Shane", content: "Best joke of the year", created_at: 1000 },
+        { id: "m-1", channel_id: "c1", author_id: "u1", author_name: "shane_server", content: "Best joke of the year", created_at: 1000 },
       ],
-      peopleMap: new Map([["u1", "Shane"], ["u2", "Will"]]),
+      peopleMap: new Map([["u1", "Shane Real"], ["u2", "Will Real"]]),
       delayMs: 0,
     });
 
@@ -541,10 +541,140 @@ describe("wrappedReactions runtime fetcher", () => {
     assert.equal(result.items.length, 2);
     assert.equal(result.items[0].id, "m-1");
     assert.equal(result.items[0].totalReactions, 10);
-    assert.equal(result.items[0].authorName, "Shane");
+    assert.equal(result.items[0].authorName, "shane_server");
     assert.equal(result.items[0].jumpUrl, "https://discord.com/channels/g1/c1/m-1");
     assert.equal(result.items[1].id, "m-2");
+    assert.equal(result.items[1].authorName, "will_server");
     assert.equal(result.items[1].totalReactions, 4);
+  });
+
+  it("uses live server nicknames over real names and only fetches uncached winners once", async () => {
+    const fetchedMemberIds = [];
+    const messageStore = new Map([
+      [
+        "m-member",
+        {
+          id: "m-member",
+          content: "Has message.member",
+          url: "https://discord.com/channels/g1/c1/m-member",
+          createdTimestamp: 5000,
+          member: { displayName: "Captain Shane" },
+          author: { id: "u1", globalName: "ShaneGlobal", username: "shane123" },
+          reactions: { cache: new Map([["🔥", { count: 12, emoji: { name: "🔥" } }]]) },
+        },
+      ],
+      [
+        "m-cached",
+        {
+          id: "m-cached",
+          content: "In guild.members.cache",
+          url: "https://discord.com/channels/g1/c1/m-cached",
+          createdTimestamp: 4000,
+          author: { id: "u2", globalName: "WillGlobal", username: "will123" },
+          reactions: { cache: new Map([["🔥", { count: 9, emoji: { name: "🔥" } }]]) },
+        },
+      ],
+      [
+        "m-fetched-1",
+        {
+          id: "m-fetched-1",
+          content: "Uncached winner 1",
+          url: "https://discord.com/channels/g1/c1/m-fetched-1",
+          createdTimestamp: 3000,
+          author: { id: "u3", globalName: "AlexGlobal", username: "alex123" },
+          reactions: { cache: new Map([["🔥", { count: 7, emoji: { name: "🔥" } }]]) },
+        },
+      ],
+      [
+        "m-fetched-2",
+        {
+          id: "m-fetched-2",
+          content: "Uncached winner 2 same author",
+          url: "https://discord.com/channels/g1/c1/m-fetched-2",
+          createdTimestamp: 2500,
+          author: { id: "u3", globalName: "AlexGlobal", username: "alex123" },
+          reactions: { cache: new Map([["🔥", { count: 6, emoji: { name: "🔥" } }]]) },
+        },
+      ],
+      [
+        "m-departed",
+        {
+          id: "m-departed",
+          content: "Author left server",
+          url: "https://discord.com/channels/g1/c1/m-departed",
+          createdTimestamp: 2000,
+          author: { id: "u4", globalName: "PatGlobal", username: "pat123" },
+          reactions: { cache: new Map([["🔥", { count: 5, emoji: { name: "🔥" } }]]) },
+        },
+      ],
+      [
+        "m-outside-limit",
+        {
+          id: "m-outside-limit",
+          content: "Below top 5 cutoff",
+          url: "https://discord.com/channels/g1/c1/m-outside-limit",
+          createdTimestamp: 1000,
+          author: { id: "u5", globalName: "NonWinner", username: "nonwinner" },
+          reactions: { cache: new Map([["🔥", { count: 1, emoji: { name: "🔥" } }]]) },
+        },
+      ],
+    ]);
+
+    const guild = {
+      id: "g1",
+      channels: {
+        cache: new Map([
+          [
+            "c1",
+            {
+              id: "c1",
+              messages: {
+                async fetch(id) {
+                  return messageStore.get(id);
+                },
+              },
+            },
+          ],
+        ]),
+      },
+      members: {
+        cache: new Map([["u2", { displayName: "DJ Will" }]]),
+        async fetch(id) {
+          fetchedMemberIds.push(id);
+          if (id === "u3") return { displayName: "Sir Alex" };
+          const err = new Error("Unknown Member");
+          err.code = 10007;
+          throw err;
+        },
+      },
+    };
+
+    const result = await fetchTopReactedMessages({
+      guild,
+      candidates: [
+        { id: "m-member", channel_id: "c1", author_id: "u1", author_name: "old_shane", content: "Has message.member", created_at: 5000 },
+        { id: "m-cached", channel_id: "c1", author_id: "u2", author_name: "old_will", content: "In guild.members.cache", created_at: 4000 },
+        { id: "m-fetched-1", channel_id: "c1", author_id: "u3", author_name: "old_alex", content: "Uncached winner 1", created_at: 3000 },
+        { id: "m-fetched-2", channel_id: "c1", author_id: "u3", author_name: "old_alex", content: "Uncached winner 2 same author", created_at: 2500 },
+        { id: "m-departed", channel_id: "c1", author_id: "u4", author_name: "PatServerOld", content: "Author left server", created_at: 2000 },
+        { id: "m-outside-limit", channel_id: "c1", author_id: "u5", author_name: "NonWinner", content: "Below top 5 cutoff", created_at: 1000 },
+      ],
+      peopleMap: new Map([
+        ["u1", "Shane Real"],
+        ["u2", "Will Real"],
+        ["u3", "Alex Real"],
+        ["u4", "Pat Real"],
+      ]),
+      limit: 5,
+      delayMs: 0,
+    });
+
+    assert.deepEqual(
+      result.items.map((item) => item.authorName),
+      ["Captain Shane", "DJ Will", "Sir Alex", "Sir Alex", "PatServerOld"]
+    );
+    // u3 fetched once (cached for second winning post), u4 fetched once (failed -> fallback), u5 never fetched (outside top 5)
+    assert.deepEqual(fetchedMemberIds, ["u3", "u4"]);
   });
 });
 
