@@ -138,16 +138,19 @@ const PHRASE_CONNECTORS = new Set([
   "a", "an", "and", "at", "by", "for", "from", "in", "into", "of", "on", "or", "the", "to", "with",
 ]);
 
+function matchesStopword(word) {
+  return STOPWORDS.has(word) || LAUGH_OR_FILLER_RE.test(word);
+}
+
 function isStopword(word) {
-  if (typeof word !== "string" || !word) return true;
-  const normalized = word.toLowerCase();
-  if (STOPWORDS.has(normalized)) return true;
-  if (LAUGH_OR_FILLER_RE.test(normalized)) return true;
+  if (typeof word !== "string") return true;
+  const normalized = word.trim().toLowerCase();
+  if (!normalized || matchesStopword(normalized)) return true;
   if (/(.)\1{2,}/.test(normalized)) {
-    const collapsedOne = normalized.replace(/(.)\1{2,}/g, "$1");
-    if (STOPWORDS.has(collapsedOne) || LAUGH_OR_FILLER_RE.test(collapsedOne)) return true;
-    const collapsedTwo = normalized.replace(/(.)\1{2,}/g, "$1$1");
-    if (STOPWORDS.has(collapsedTwo) || LAUGH_OR_FILLER_RE.test(collapsedTwo)) return true;
+    return (
+      matchesStopword(normalized.replace(/(.)\1{2,}/g, "$1")) ||
+      matchesStopword(normalized.replace(/(.)\1{2,}/g, "$1$1"))
+    );
   }
   return false;
 }
@@ -791,36 +794,59 @@ function analyzeWordsAndCatchphrases(
     .sort((a, b) => b.count - a.count || b.wordCount - a.wordCount || a.phrase.localeCompare(b.phrase));
 
   // Prefer fuller 3-word phrases over redundant 2-word sub-phrases, but only when
-  // the parent 3-word phrase is actually selected into topPhrases.
+  // the parent 3-word phrase is actually selected into topPhrases. Re-select in rank
+  // order whenever shadowed bigrams are excluded so freed slots backfill cleanly.
   const isShadowedByTrigram = (bigram, trigram) =>
     ` ${trigram.phrase} `.includes(` ${bigram.phrase} `) && bigram.count <= trigram.count * 1.25;
 
-  const selectedPhrases = [];
-  for (const candidate of rankedPhrases) {
-    if (candidate.wordCount === 2) {
-      if (selectedPhrases.length >= topPhrasesLimit) continue;
-      const shadowed = selectedPhrases.some(
-        (selected) => selected.wordCount > 2 && isShadowedByTrigram(candidate, selected)
-      );
-      if (shadowed) continue;
+  const excludedBigrams = new Set();
+  let selectedPhrases = [];
+  while (true) {
+    selectedPhrases = [];
+    for (const candidate of rankedPhrases) {
+      if (selectedPhrases.length >= topPhrasesLimit) break;
+      if (candidate.wordCount === 2 && excludedBigrams.has(candidate.phrase)) continue;
       selectedPhrases.push(candidate);
-      continue;
     }
 
-    const shadowedBigramCount = selectedPhrases.filter(
-      (selected) => selected.wordCount === 2 && isShadowedByTrigram(selected, candidate)
-    ).length;
-
-    if (selectedPhrases.length >= topPhrasesLimit && shadowedBigramCount === 0) continue;
-
-    if (shadowedBigramCount > 0) {
-      for (let i = selectedPhrases.length - 1; i >= 0; i -= 1) {
-        if (selectedPhrases[i].wordCount === 2 && isShadowedByTrigram(selectedPhrases[i], candidate)) {
-          selectedPhrases.splice(i, 1);
+    let changed = false;
+    for (const selected of selectedPhrases) {
+      if (selected.wordCount <= 2) continue;
+      for (const candidate of rankedPhrases) {
+        if (
+          candidate.wordCount === 2 &&
+          !excludedBigrams.has(candidate.phrase) &&
+          isShadowedByTrigram(candidate, selected)
+        ) {
+          excludedBigrams.add(candidate.phrase);
+          changed = true;
         }
       }
     }
-    selectedPhrases.push(candidate);
+
+    if (!changed) {
+      for (let idx = 0; idx < rankedPhrases.length; idx += 1) {
+        const candidate = rankedPhrases[idx];
+        if (candidate.wordCount <= 2 || selectedPhrases.includes(candidate)) continue;
+        const shadowedSelected = selectedPhrases.filter(
+          (selected) => selected.wordCount === 2 && isShadowedByTrigram(selected, candidate)
+        );
+        if (shadowedSelected.length === 0) continue;
+        const shadowedSet = new Set(shadowedSelected.map((b) => b.phrase));
+        const rankBeforeCandidate = rankedPhrases
+          .slice(0, idx)
+          .filter(
+            (p) => !(p.wordCount === 2 && (excludedBigrams.has(p.phrase) || shadowedSet.has(p.phrase)))
+          ).length;
+        if (rankBeforeCandidate < topPhrasesLimit) {
+          for (const phrase of shadowedSet) excludedBigrams.add(phrase);
+          changed = true;
+          break;
+        }
+      }
+    }
+
+    if (!changed) break;
   }
   const topPhrases = selectedPhrases.map(({ phrase, count }) => ({ phrase, count }));
 

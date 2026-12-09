@@ -416,31 +416,50 @@ describe("wrappedStats words and catchphrase counter", () => {
     assert.ok(!phrases.includes("barbecue karaoke"), "expected non-adjacent content words not to bridge across stopwords");
   });
 
-  it("shadows bigrams only against selected trigrams and replaces shadowed bigrams when a trigram enters", () => {
-    const messages = [];
-    // Bigram "elden ring" appears 5 times total (4 times inside "elden ring dlc", 1 time alone).
-    for (let i = 0; i < 4; i += 1) {
-      messages.push({ author_id: "u1", author_name: "Shane", is_bot: 0, content: "elden ring dlc" });
-    }
-    messages.push({ author_id: "u1", author_name: "Shane", is_bot: 0, content: "elden ring" });
-    // Two higher-count phrases fill topPhrasesLimit=2 when the trigram is outranked, or leave 1 slot for elden ring.
-    for (let i = 0; i < 7; i += 1) {
-      messages.push({ author_id: "u2", author_name: "Will", is_bot: 0, content: "boardgame night" });
-    }
+  it("shadows bigrams only against selected trigrams and backfills freed slots in rank order", () => {
+    const pushRepeated = (list, content, count) => {
+      for (let i = 0; i < count; i += 1) {
+        list.push({ author_id: "u1", author_name: "Shane", is_bot: 0, content });
+      }
+    };
 
-    // With limit=2: "boardgame night" (7) is #1, "elden ring" (5) enters as #2,
-    // then "elden ring dlc" (4, within 1.25x of 5) replaces its shadowed bigram as #2.
-    const replaced = analyzeWordsAndCatchphrases(messages, { topPhrasesLimit: 2 });
+    // Case 1: An unselected count-4 trigram must NOT shadow a count-5 bigram when
+    // competing count-5 phrases keep the trigram out of topPhrasesLimit=2.
+    const unselectedTrigramMsgs = [];
+    pushRepeated(unselectedTrigramMsgs, "elden ring dlc", 4);
+    pushRepeated(unselectedTrigramMsgs, "elden ring", 1); // total "elden ring" = 5
+    pushRepeated(unselectedTrigramMsgs, "spicy ramen", 5);
+    pushRepeated(unselectedTrigramMsgs, "taco tuesday", 5);
+    const keptOverUnselected = analyzeWordsAndCatchphrases(unselectedTrigramMsgs, { topPhrasesLimit: 2 });
     assert.deepEqual(
-      replaced.topPhrases.map((p) => p.phrase),
-      ["boardgame night", "elden ring dlc"]
+      keptOverUnselected.topPhrases.map((p) => p.phrase),
+      ["elden ring", "spicy ramen"]
     );
 
-    // If "elden ring" appears 6 times (exceeds 4 * 1.25 = 5), it is NOT shadowed and keeps slot #2.
-    messages.push({ author_id: "u1", author_name: "Shane", is_bot: 0, content: "elden ring" });
-    const kept = analyzeWordsAndCatchphrases(messages, { topPhrasesLimit: 2 });
+    // Case 2: When a count-4 trigram evicts TWO shadowed count-5 bigrams at topPhrasesLimit=3,
+    // a skipped count-5 phrase ("taco tuesday") fills the freed slot in rank order instead of
+    // under-filling or promoting a count-3 phrase ("zebra cake").
+    const twoBigramEvictionMsgs = [];
+    pushRepeated(twoBigramEvictionMsgs, "alpha beta gamma", 4);
+    pushRepeated(twoBigramEvictionMsgs, "alpha beta", 1); // total "alpha beta" = 5
+    pushRepeated(twoBigramEvictionMsgs, "beta gamma", 1); // total "beta gamma" = 5
+    pushRepeated(twoBigramEvictionMsgs, "boardgame night", 7);
+    pushRepeated(twoBigramEvictionMsgs, "taco tuesday", 5);
+    pushRepeated(twoBigramEvictionMsgs, "zebra cake", 3);
+    const backfilled = analyzeWordsAndCatchphrases(twoBigramEvictionMsgs, { topPhrasesLimit: 3 });
     assert.deepEqual(
-      kept.topPhrases.map((p) => p.phrase),
+      backfilled.topPhrases.map((p) => p.phrase),
+      ["boardgame night", "taco tuesday", "alpha beta gamma"]
+    );
+
+    // Case 3: A bigram exceeding 1.25x its parent trigram count is NOT shadowed.
+    const independentBigramMsgs = [];
+    pushRepeated(independentBigramMsgs, "elden ring dlc", 4);
+    pushRepeated(independentBigramMsgs, "elden ring", 2); // total 6 > 4 * 1.25
+    pushRepeated(independentBigramMsgs, "boardgame night", 7);
+    const independent = analyzeWordsAndCatchphrases(independentBigramMsgs, { topPhrasesLimit: 2 });
+    assert.deepEqual(
+      independent.topPhrases.map((p) => p.phrase),
       ["boardgame night", "elden ring"]
     );
   });
