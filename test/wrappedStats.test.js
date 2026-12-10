@@ -247,8 +247,149 @@ describe("wrappedStats SQLite queries", () => {
       assert.ok(!candidates.some((c) => c.id === "m-2025-1"));
       // High-activity burst messages from 2026-03-14 should be included
       assert.ok(candidates.some((c) => c.source === "high_activity"));
+      assert.deepEqual(queryReactionCandidates(wrapper, { year: 2026, maxCandidates: 0 }), []);
     } finally {
       wrapper.cleanup();
+    }
+  });
+
+  it("spreads starboard candidates across the entire year and prioritizes multi-emoji hits", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bender-wrapped-year-spread-"));
+    const db = new sqlite(path.join(dir, "guild.sqlite"));
+    try {
+      db.exec(`
+        CREATE TABLE starboard (_id INTEGER PRIMARY KEY AUTOINCREMENT, message VARCHAR(500) NOT NULL, starMessage VARCHAR(500) NOT NULL, startype VARCHAR(500));
+        CREATE TABLE chat_messages (
+          id TEXT PRIMARY KEY,
+          channel_id TEXT NOT NULL,
+          author_id TEXT NOT NULL,
+          author_name TEXT,
+          content TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          is_bot INTEGER NOT NULL DEFAULT 0
+        );
+      `);
+      const insMsg = db.prepare(
+        "INSERT INTO chat_messages (id, channel_id, author_id, author_name, content, created_at, is_bot) VALUES (?, ?, ?, ?, ?, ?, 0)"
+      );
+      const insStar = db.prepare(
+        "INSERT INTO starboard (message, starMessage, startype) VALUES (?, ?, ?)"
+      );
+
+      // 60 starboard posts spread evenly across all 12 months (5 per month),
+      // plus 20 non-starboard burst messages in December.
+      for (let month = 0; month < 12; month += 1) {
+        for (let day = 1; day <= 5; day += 1) {
+          const id = `sb-${month + 1}-${day}`;
+          insMsg.run(
+            id,
+            "c-general",
+            "u1",
+            "Shane",
+            `Memorable starboard post from month ${month + 1} day ${day}`,
+            Date.UTC(2026, month, day * 4, 20, 0, 0)
+          );
+          insStar.run(id, `star-${id}-1`, "⭐");
+        }
+      }
+      // Give one January post a second distinct starboard emoji so it must rank first.
+      insStar.run("sb-1-2", "star-sb-1-2-2", "😂");
+
+      // Add a huge non-starboard burst in December to verify burst slots stay reserved.
+      for (let i = 0; i < 15; i += 1) {
+        insMsg.run(
+          `dec-burst-${i}`,
+          "c-general",
+          "u2",
+          "Will",
+          `December non-starboard burst message number ${i} with plenty of text`,
+          Date.UTC(2026, 11, 20, 21, 0, i * 20)
+        );
+      }
+
+      const candidates = queryReactionCandidates({ db }, { year: 2026, maxCandidates: 40 });
+      assert.equal(candidates.length, 40);
+
+      // Multi-emoji January post must be prioritized ahead of single-emoji December posts.
+      assert.equal(candidates[0].id, "sb-1-2");
+      assert.equal(candidates[0].source, "starboard");
+
+      const starboardCandidates = candidates.filter((c) => c.source === "starboard");
+      const burstCandidates = candidates.filter((c) => c.source === "high_activity");
+      assert.equal(starboardCandidates.length, 30);
+      assert.equal(burstCandidates.length, 10);
+
+      // Every single month (0..11) must be represented in the 30 starboard candidates.
+      const representedMonths = new Set(
+        starboardCandidates.map((c) => new Date(c.created_at).getUTCMonth())
+      );
+      assert.equal(
+        representedMonths.size,
+        12,
+        `expected starboard candidates across all 12 months, got ${[...representedMonths].sort((a, b) => a - b).join(",")}`
+      );
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("diversifies high-activity burst candidates across months instead of one huge recent bucket", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bender-wrapped-burst-spread-"));
+    const db = new sqlite(path.join(dir, "guild.sqlite"));
+    try {
+      db.exec(`
+        CREATE TABLE starboard (_id INTEGER PRIMARY KEY AUTOINCREMENT, message VARCHAR(500) NOT NULL, starMessage VARCHAR(500) NOT NULL, startype VARCHAR(500));
+        CREATE TABLE chat_messages (
+          id TEXT PRIMARY KEY,
+          channel_id TEXT NOT NULL,
+          author_id TEXT NOT NULL,
+          author_name TEXT,
+          content TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          is_bot INTEGER NOT NULL DEFAULT 0
+        );
+      `);
+      const insMsg = db.prepare(
+        "INSERT INTO chat_messages (id, channel_id, author_id, author_name, content, created_at, is_bot) VALUES (?, ?, ?, ?, ?, ?, 0)"
+      );
+
+      // Modest bursts in Jan, Apr, Aug (5 messages each in one 15-min window)
+      for (const month of [0, 3, 7]) {
+        for (let i = 0; i < 5; i += 1) {
+          insMsg.run(
+            `m-${month}-${i}`,
+            "c-general",
+            "u1",
+            "Shane",
+            `Substantive conversation message ${i} during month ${month + 1} burst`,
+            Date.UTC(2026, month, 10, 20, i, 0)
+          );
+        }
+      }
+      // Huge recent burst in December (20 messages in one 15-min window)
+      for (let i = 0; i < 20; i += 1) {
+        insMsg.run(
+          `m-11-${i}`,
+          "c-general",
+          "u2",
+          "Will",
+          `Very long December burst message ${i} that would otherwise dominate all candidate slots`,
+          Date.UTC(2026, 11, 15, 21, 0, i * 20)
+        );
+      }
+
+      const candidates = queryReactionCandidates({ db }, { year: 2026, maxCandidates: 12 });
+      assert.equal(candidates.length, 12);
+      const months = new Set(candidates.map((c) => new Date(c.created_at).getUTCMonth()));
+      assert.deepEqual(
+        [...months].sort((a, b) => a - b),
+        [0, 3, 7, 11],
+        "expected burst candidates from all four active months"
+      );
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
