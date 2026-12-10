@@ -569,11 +569,77 @@ function queryYearMessages(db, { year } = {}) {
 }
 
 /**
+ * Return items reordered by progressive binary subdivision so any prefix of
+ * length k is evenly spread across the full chronological range instead of
+ * clustering at the start or end.
+ */
+function orderEvenly(items) {
+  if (items.length <= 2) return [...items];
+  const result = [];
+  const queue = [[0, items.length - 1]];
+  let head = 0;
+  while (head < queue.length) {
+    const [lo, hi] = queue[head++];
+    if (lo > hi) continue;
+    const mid = Math.floor((lo + hi) / 2);
+    result.push(items[mid]);
+    if (lo <= mid - 1) queue.push([lo, mid - 1]);
+    if (mid + 1 <= hi) queue.push([mid + 1, hi]);
+  }
+  return result;
+}
+
+function groupBy(items, keyFn) {
+  const map = new Map();
+  for (const item of items) {
+    const key = keyFn(item);
+    let list = map.get(key);
+    if (!list) {
+      list = [];
+      map.set(key, list);
+    }
+    list.push(item);
+  }
+  return map;
+}
+
+/**
+ * Interleave rows round-robin across active months, ordering months evenly
+ * across the calendar year so any prefix spans the full year rather than
+ * clustering in recent (or early) months.
+ */
+function interleaveByMonth(rows, prepareMonthRows = orderEvenly) {
+  const byMonth = groupBy(rows, (row) => row.month || "unknown");
+  const monthOrder = orderEvenly([...byMonth.keys()].sort());
+  const queues = monthOrder.map((m) => prepareMonthRows(byMonth.get(m)));
+  const result = [];
+  let round = 0;
+  while (true) {
+    let pushed = false;
+    for (const q of queues) {
+      if (round < q.length) {
+        result.push(q[round]);
+        pushed = true;
+      }
+    }
+    if (!pushed) break;
+    round += 1;
+  }
+  return result;
+}
+
+/**
  * Candidate messages for runtime reaction fetching:
- * 1) Starboard history joined with chat_messages for the target year.
- * 2) High-activity burst messages from the busiest 15-minute windows of the year.
+ * 1) Starboard history joined with chat_messages for the target year,
+ *    prioritizing multi-emoji starboard hits and stratified evenly across
+ *    all active months so recent posts cannot crowd out earlier months.
+ * 2) High-activity burst messages diversified across each month's busiest
+ *    15-minute windows and capped per bucket before taking extra messages
+ *    from the same conversation.
  */
 function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
+  const cap = Math.floor(Number(maxCandidates));
+  if (!Number.isFinite(cap) || cap <= 0) return [];
   const sqlite = rawSqlite(db);
   const { startMs, endMs } = yearBoundsUtc(year);
   const seen = new Set();
@@ -581,78 +647,120 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
 
   // Reserve at least 25% of slots for high-activity burst posts so a busy
   // starboard cannot crowd out non-starboard reactions.
-  const reservedBurstSlots = maxCandidates >= 4 ? Math.max(1, Math.floor(maxCandidates * 0.25)) : 0;
-  const starboardInitialCap = Math.max(1, maxCandidates - reservedBurstSlots);
+  const reservedBurstSlots = cap >= 4 ? Math.max(1, Math.floor(cap * 0.25)) : 0;
+  const starboardInitialCap = Math.max(1, cap - reservedBurstSlots);
 
   const allStarboardRows = sqlite
     .prepare(
-      `SELECT DISTINCT cm.id, cm.channel_id, cm.author_id, cm.author_name, cm.content, cm.created_at
+      `SELECT cm.id, cm.channel_id, cm.author_id, cm.author_name, cm.content, cm.created_at,
+              strftime('%Y-%m', cm.created_at / 1000, 'unixepoch') AS month,
+              COUNT(DISTINCT COALESCE(s.startype, '')) AS star_count
        FROM starboard s
        JOIN chat_messages cm ON cm.id = s.message
        WHERE cm.created_at >= ? AND cm.created_at < ? AND cm.is_bot = 0
-       ORDER BY cm.created_at DESC
-       LIMIT ?`
+       GROUP BY cm.id, cm.channel_id, cm.author_id, cm.author_name, cm.content, cm.created_at
+       ORDER BY cm.created_at ASC, cm.id ASC`
     )
-    .all(startMs, endMs, maxCandidates);
+    .all(startMs, endMs);
+
+  // Group starboard rows by distinct-emoji hit count (descending) so posts that
+  // crossed the starboard threshold on multiple distinct emojis are fetched first,
+  // while spreading candidates evenly across all active months within each tier.
+  const byStarCount = groupBy(allStarboardRows, (row) => Number(row.star_count || 1));
+  const starTiers = [...byStarCount.keys()].sort((a, b) => b - a);
+  const orderedStarboardRows = [];
+  for (const tier of starTiers) {
+    orderedStarboardRows.push(...interleaveByMonth(byStarCount.get(tier), orderEvenly));
+  }
+
+  const toCandidate = (row, source) => ({
+    id: row.id,
+    channel_id: row.channel_id,
+    author_id: row.author_id,
+    author_name: row.author_name,
+    content: row.content,
+    created_at: row.created_at,
+    source,
+  });
 
   const overflowStarboard = [];
-  for (const row of allStarboardRows) {
+  for (const row of orderedStarboardRows) {
     if (seen.has(row.id)) continue;
     if (candidates.length < starboardInitialCap) {
       seen.add(row.id);
-      candidates.push({ ...row, source: "starboard" });
+      candidates.push(toCandidate(row, "starboard"));
     } else {
       overflowStarboard.push(row);
     }
   }
 
-  const remaining = maxCandidates - candidates.length;
+  const remaining = cap - candidates.length;
   if (remaining > 0) {
-    // High-activity 15-minute buckets (channel + 900_000ms bucket) ranked by message density.
+    // High-activity 15-minute buckets diversified across months (up to 5 busiest
+    // buckets per month with at least one substantive message) and interleaved so
+    // one busy window cannot consume all slots.
     const burstRows = sqlite
       .prepare(
-        `WITH busy_buckets AS (
-           SELECT channel_id, (created_at / 900000) AS bucket, COUNT(*) AS bucket_count
+        `WITH bucket_stats AS (
+           SELECT channel_id,
+                  (created_at / 900000) AS bucket,
+                  strftime('%Y-%m', MIN(created_at) / 1000, 'unixepoch') AS month,
+                  COUNT(*) AS bucket_count
            FROM chat_messages
            WHERE created_at >= ? AND created_at < ? AND is_bot = 0
            GROUP BY channel_id, bucket
-           ORDER BY bucket_count DESC, bucket DESC
-           LIMIT 20
+           HAVING SUM(CASE WHEN LENGTH(TRIM(content)) >= 15 THEN 1 ELSE 0 END) > 0
+         ),
+         ranked_buckets AS (
+           SELECT channel_id, bucket, month, bucket_count,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY month
+                    ORDER BY bucket_count DESC, bucket ASC
+                  ) AS month_bucket_rank
+           FROM bucket_stats
+         ),
+         top_buckets AS (
+           SELECT channel_id, bucket, month, bucket_count
+           FROM ranked_buckets
+           WHERE month_bucket_rank <= 5
+         ),
+         ranked_messages AS (
+           SELECT cm.id, cm.channel_id, cm.author_id, cm.author_name, cm.content, cm.created_at,
+                  tb.month, tb.bucket_count,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY cm.channel_id, tb.bucket
+                    ORDER BY LENGTH(cm.content) DESC, cm.created_at ASC, cm.id ASC
+                  ) AS bucket_msg_rank
+           FROM top_buckets tb
+           JOIN chat_messages cm
+             ON cm.channel_id = tb.channel_id
+            AND cm.created_at >= tb.bucket * 900000
+            AND cm.created_at < (tb.bucket + 1) * 900000
+           WHERE cm.is_bot = 0
+             AND LENGTH(TRIM(cm.content)) >= 15
          )
-         SELECT cm.id, cm.channel_id, cm.author_id, cm.author_name, cm.content, cm.created_at,
-                bb.bucket_count
-         FROM chat_messages cm
-         JOIN busy_buckets bb
-           ON cm.channel_id = bb.channel_id AND (cm.created_at / 900000) = bb.bucket
-         WHERE cm.created_at >= ? AND cm.created_at < ? AND cm.is_bot = 0
-           AND LENGTH(TRIM(cm.content)) >= 15
-         ORDER BY bb.bucket_count DESC, LENGTH(cm.content) DESC, cm.created_at DESC
-         LIMIT ?`
+         SELECT id, channel_id, author_id, author_name, content, created_at, month, bucket_count, bucket_msg_rank
+         FROM ranked_messages
+         WHERE bucket_msg_rank <= ?
+         ORDER BY bucket_msg_rank ASC, bucket_count DESC, LENGTH(content) DESC, created_at ASC, id ASC`
       )
-      .all(startMs, endMs, startMs, endMs, remaining * 2);
+      .all(startMs, endMs, remaining);
 
-    for (const row of burstRows) {
-      if (candidates.length >= maxCandidates) break;
+    const orderedBurstRows = interleaveByMonth(burstRows, (monthRows) => monthRows);
+    for (const row of orderedBurstRows) {
+      if (candidates.length >= cap) break;
       if (seen.has(row.id)) continue;
       seen.add(row.id);
-      candidates.push({
-        id: row.id,
-        channel_id: row.channel_id,
-        author_id: row.author_id,
-        author_name: row.author_name,
-        content: row.content,
-        created_at: row.created_at,
-        source: "high_activity",
-      });
+      candidates.push(toCandidate(row, "high_activity"));
     }
   }
 
   // If high-activity bursts did not fill the remaining budget, top up with overflow starboard rows.
   for (const row of overflowStarboard) {
-    if (candidates.length >= maxCandidates) break;
+    if (candidates.length >= cap) break;
     if (seen.has(row.id)) continue;
     seen.add(row.id);
-    candidates.push({ ...row, source: "starboard" });
+    candidates.push(toCandidate(row, "starboard"));
   }
 
   return candidates;
