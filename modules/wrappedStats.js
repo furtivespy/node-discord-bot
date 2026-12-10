@@ -589,22 +589,27 @@ function orderEvenly(items) {
   return result;
 }
 
+function groupBy(items, keyFn) {
+  const map = new Map();
+  for (const item of items) {
+    const key = keyFn(item);
+    let list = map.get(key);
+    if (!list) {
+      list = [];
+      map.set(key, list);
+    }
+    list.push(item);
+  }
+  return map;
+}
+
 /**
  * Interleave rows round-robin across active months, ordering months evenly
  * across the calendar year so any prefix spans the full year rather than
  * clustering in recent (or early) months.
  */
 function interleaveByMonth(rows, prepareMonthRows = orderEvenly) {
-  const byMonth = new Map();
-  for (const row of rows) {
-    const month = row.month || "unknown";
-    let list = byMonth.get(month);
-    if (!list) {
-      list = [];
-      byMonth.set(month, list);
-    }
-    list.push(row);
-  }
+  const byMonth = groupBy(rows, (row) => row.month || "unknown");
   const monthOrder = orderEvenly([...byMonth.keys()].sort());
   const queues = monthOrder.map((m) => prepareMonthRows(byMonth.get(m)));
   const result = [];
@@ -633,7 +638,8 @@ function interleaveByMonth(rows, prepareMonthRows = orderEvenly) {
  *    from the same conversation.
  */
 function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
-  if (maxCandidates <= 0) return [];
+  const cap = Math.floor(Number(maxCandidates));
+  if (!Number.isFinite(cap) || cap <= 0) return [];
   const sqlite = rawSqlite(db);
   const { startMs, endMs } = yearBoundsUtc(year);
   const seen = new Set();
@@ -641,14 +647,14 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
 
   // Reserve at least 25% of slots for high-activity burst posts so a busy
   // starboard cannot crowd out non-starboard reactions.
-  const reservedBurstSlots = maxCandidates >= 4 ? Math.max(1, Math.floor(maxCandidates * 0.25)) : 0;
-  const starboardInitialCap = Math.max(1, maxCandidates - reservedBurstSlots);
+  const reservedBurstSlots = cap >= 4 ? Math.max(1, Math.floor(cap * 0.25)) : 0;
+  const starboardInitialCap = Math.max(1, cap - reservedBurstSlots);
 
   const allStarboardRows = sqlite
     .prepare(
       `SELECT cm.id, cm.channel_id, cm.author_id, cm.author_name, cm.content, cm.created_at,
               strftime('%Y-%m', cm.created_at / 1000, 'unixepoch') AS month,
-              COUNT(*) AS star_count
+              COUNT(DISTINCT COALESCE(s.startype, '')) AS star_count
        FROM starboard s
        JOIN chat_messages cm ON cm.id = s.message
        WHERE cm.created_at >= ? AND cm.created_at < ? AND cm.is_bot = 0
@@ -657,19 +663,10 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
     )
     .all(startMs, endMs);
 
-  // Group starboard rows by multi-emoji hit count (descending) so posts that
+  // Group starboard rows by distinct-emoji hit count (descending) so posts that
   // crossed the starboard threshold on multiple distinct emojis are fetched first,
   // while spreading candidates evenly across all active months within each tier.
-  const byStarCount = new Map();
-  for (const row of allStarboardRows) {
-    const count = Number(row.star_count || 1);
-    let tier = byStarCount.get(count);
-    if (!tier) {
-      tier = [];
-      byStarCount.set(count, tier);
-    }
-    tier.push(row);
-  }
+  const byStarCount = groupBy(allStarboardRows, (row) => Number(row.star_count || 1));
   const starTiers = [...byStarCount.keys()].sort((a, b) => b - a);
   const orderedStarboardRows = [];
   for (const tier of starTiers) {
@@ -697,10 +694,11 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
     }
   }
 
-  const remaining = maxCandidates - candidates.length;
+  const remaining = cap - candidates.length;
   if (remaining > 0) {
     // High-activity 15-minute buckets diversified across months (up to 5 busiest
-    // buckets per month) and interleaved so one busy window cannot consume all slots.
+    // buckets per month with at least one substantive message) and interleaved so
+    // one busy window cannot consume all slots.
     const burstRows = sqlite
       .prepare(
         `WITH bucket_stats AS (
@@ -711,6 +709,7 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
            FROM chat_messages
            WHERE created_at >= ? AND created_at < ? AND is_bot = 0
            GROUP BY channel_id, bucket
+           HAVING SUM(CASE WHEN LENGTH(TRIM(content)) >= 15 THEN 1 ELSE 0 END) > 0
          ),
          ranked_buckets AS (
            SELECT channel_id, bucket, month, bucket_count,
@@ -732,10 +731,12 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
                     PARTITION BY cm.channel_id, tb.bucket
                     ORDER BY LENGTH(cm.content) DESC, cm.created_at ASC, cm.id ASC
                   ) AS bucket_msg_rank
-           FROM chat_messages cm
-           JOIN top_buckets tb
-             ON cm.channel_id = tb.channel_id AND (cm.created_at / 900000) = tb.bucket
-           WHERE cm.created_at >= ? AND cm.created_at < ? AND cm.is_bot = 0
+           FROM top_buckets tb
+           JOIN chat_messages cm
+             ON cm.channel_id = tb.channel_id
+            AND cm.created_at >= tb.bucket * 900000
+            AND cm.created_at < (tb.bucket + 1) * 900000
+           WHERE cm.is_bot = 0
              AND LENGTH(TRIM(cm.content)) >= 15
          )
          SELECT id, channel_id, author_id, author_name, content, created_at, month, bucket_count, bucket_msg_rank
@@ -743,11 +744,11 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
          WHERE bucket_msg_rank <= ?
          ORDER BY bucket_msg_rank ASC, bucket_count DESC, LENGTH(content) DESC, created_at ASC, id ASC`
       )
-      .all(startMs, endMs, startMs, endMs, remaining);
+      .all(startMs, endMs, remaining);
 
     const orderedBurstRows = interleaveByMonth(burstRows, (monthRows) => monthRows);
     for (const row of orderedBurstRows) {
-      if (candidates.length >= maxCandidates) break;
+      if (candidates.length >= cap) break;
       if (seen.has(row.id)) continue;
       seen.add(row.id);
       candidates.push(toCandidate(row, "high_activity"));
@@ -756,7 +757,7 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
 
   // If high-activity bursts did not fill the remaining budget, top up with overflow starboard rows.
   for (const row of overflowStarboard) {
-    if (candidates.length >= maxCandidates) break;
+    if (candidates.length >= cap) break;
     if (seen.has(row.id)) continue;
     seen.add(row.id);
     candidates.push(toCandidate(row, "starboard"));

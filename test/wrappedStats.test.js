@@ -236,6 +236,38 @@ describe("wrappedStats SQLite queries", () => {
     }
   });
 
+function createEmptyReactionDb(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const db = new sqlite(path.join(dir, "guild.sqlite"));
+  db.exec(`
+    CREATE TABLE starboard (_id INTEGER PRIMARY KEY AUTOINCREMENT, message VARCHAR(500) NOT NULL, starMessage VARCHAR(500) NOT NULL, startype VARCHAR(500));
+    CREATE TABLE chat_messages (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      author_id TEXT NOT NULL,
+      author_name TEXT,
+      content TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      is_bot INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+  const insMsg = db.prepare(
+    "INSERT INTO chat_messages (id, channel_id, author_id, author_name, content, created_at, is_bot) VALUES (?, ?, ?, ?, ?, ?, 0)"
+  );
+  const insStar = db.prepare(
+    "INSERT INTO starboard (message, starMessage, startype) VALUES (?, ?, ?)"
+  );
+  return {
+    db,
+    insMsg,
+    insStar,
+    cleanup() {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
   it("seeds reaction candidates from starboard first, then high-activity bursts", () => {
     const { wrapper } = createFixtureDb();
     try {
@@ -248,40 +280,21 @@ describe("wrappedStats SQLite queries", () => {
       // High-activity burst messages from 2026-03-14 should be included
       assert.ok(candidates.some((c) => c.source === "high_activity"));
       assert.deepEqual(queryReactionCandidates(wrapper, { year: 2026, maxCandidates: 0 }), []);
+      assert.deepEqual(queryReactionCandidates(wrapper, { year: 2026, maxCandidates: Number.NaN }), []);
     } finally {
       wrapper.cleanup();
     }
   });
 
-  it("spreads starboard candidates across the entire year and prioritizes multi-emoji hits", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bender-wrapped-year-spread-"));
-    const db = new sqlite(path.join(dir, "guild.sqlite"));
+  it("spreads starboard candidates across the entire year and prioritizes distinct multi-emoji hits", () => {
+    const fixture = createEmptyReactionDb("bender-wrapped-year-spread-");
     try {
-      db.exec(`
-        CREATE TABLE starboard (_id INTEGER PRIMARY KEY AUTOINCREMENT, message VARCHAR(500) NOT NULL, starMessage VARCHAR(500) NOT NULL, startype VARCHAR(500));
-        CREATE TABLE chat_messages (
-          id TEXT PRIMARY KEY,
-          channel_id TEXT NOT NULL,
-          author_id TEXT NOT NULL,
-          author_name TEXT,
-          content TEXT NOT NULL,
-          created_at INTEGER NOT NULL,
-          is_bot INTEGER NOT NULL DEFAULT 0
-        );
-      `);
-      const insMsg = db.prepare(
-        "INSERT INTO chat_messages (id, channel_id, author_id, author_name, content, created_at, is_bot) VALUES (?, ?, ?, ?, ?, ?, 0)"
-      );
-      const insStar = db.prepare(
-        "INSERT INTO starboard (message, starMessage, startype) VALUES (?, ?, ?)"
-      );
-
       // 60 starboard posts spread evenly across all 12 months (5 per month),
-      // plus 20 non-starboard burst messages in December.
+      // plus 15 non-starboard burst messages in December.
       for (let month = 0; month < 12; month += 1) {
         for (let day = 1; day <= 5; day += 1) {
           const id = `sb-${month + 1}-${day}`;
-          insMsg.run(
+          fixture.insMsg.run(
             id,
             "c-general",
             "u1",
@@ -289,15 +302,18 @@ describe("wrappedStats SQLite queries", () => {
             `Memorable starboard post from month ${month + 1} day ${day}`,
             Date.UTC(2026, month, day * 4, 20, 0, 0)
           );
-          insStar.run(id, `star-${id}-1`, "⭐");
+          fixture.insStar.run(id, `star-${id}-1`, "⭐");
         }
       }
       // Give one January post a second distinct starboard emoji so it must rank first.
-      insStar.run("sb-1-2", "star-sb-1-2-2", "😂");
+      fixture.insStar.run("sb-1-2", "star-sb-1-2-2", "😂");
+      // Duplicate the SAME emoji on a December post (race condition); must NOT outrank sb-1-2.
+      fixture.insStar.run("sb-12-5", "star-sb-12-5-dup1", "⭐");
+      fixture.insStar.run("sb-12-5", "star-sb-12-5-dup2", "⭐");
 
       // Add a huge non-starboard burst in December to verify burst slots stay reserved.
       for (let i = 0; i < 15; i += 1) {
-        insMsg.run(
+        fixture.insMsg.run(
           `dec-burst-${i}`,
           "c-general",
           "u2",
@@ -307,10 +323,10 @@ describe("wrappedStats SQLite queries", () => {
         );
       }
 
-      const candidates = queryReactionCandidates({ db }, { year: 2026, maxCandidates: 40 });
+      const candidates = queryReactionCandidates({ db: fixture.db }, { year: 2026, maxCandidates: 40 });
       assert.equal(candidates.length, 40);
 
-      // Multi-emoji January post must be prioritized ahead of single-emoji December posts.
+      // Multi-emoji January post must be prioritized ahead of duplicate-same-emoji December posts.
       assert.equal(candidates[0].id, "sb-1-2");
       assert.equal(candidates[0].source, "starboard");
 
@@ -329,35 +345,17 @@ describe("wrappedStats SQLite queries", () => {
         `expected starboard candidates across all 12 months, got ${[...representedMonths].sort((a, b) => a - b).join(",")}`
       );
     } finally {
-      db.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fixture.cleanup();
     }
   });
 
-  it("diversifies high-activity burst candidates across months instead of one huge recent bucket", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bender-wrapped-burst-spread-"));
-    const db = new sqlite(path.join(dir, "guild.sqlite"));
+  it("diversifies high-activity bursts across months, distinct buckets, and ignores short-only bursts", () => {
+    const fixture = createEmptyReactionDb("bender-wrapped-burst-spread-");
     try {
-      db.exec(`
-        CREATE TABLE starboard (_id INTEGER PRIMARY KEY AUTOINCREMENT, message VARCHAR(500) NOT NULL, starMessage VARCHAR(500) NOT NULL, startype VARCHAR(500));
-        CREATE TABLE chat_messages (
-          id TEXT PRIMARY KEY,
-          channel_id TEXT NOT NULL,
-          author_id TEXT NOT NULL,
-          author_name TEXT,
-          content TEXT NOT NULL,
-          created_at INTEGER NOT NULL,
-          is_bot INTEGER NOT NULL DEFAULT 0
-        );
-      `);
-      const insMsg = db.prepare(
-        "INSERT INTO chat_messages (id, channel_id, author_id, author_name, content, created_at, is_bot) VALUES (?, ?, ?, ?, ?, ?, 0)"
-      );
-
       // Modest bursts in Jan, Apr, Aug (5 messages each in one 15-min window)
       for (const month of [0, 3, 7]) {
         for (let i = 0; i < 5; i += 1) {
-          insMsg.run(
+          fixture.insMsg.run(
             `m-${month}-${i}`,
             "c-general",
             "u1",
@@ -369,7 +367,7 @@ describe("wrappedStats SQLite queries", () => {
       }
       // Huge recent burst in December (20 messages in one 15-min window)
       for (let i = 0; i < 20; i += 1) {
-        insMsg.run(
+        fixture.insMsg.run(
           `m-11-${i}`,
           "c-general",
           "u2",
@@ -379,17 +377,72 @@ describe("wrappedStats SQLite queries", () => {
         );
       }
 
-      const candidates = queryReactionCandidates({ db }, { year: 2026, maxCandidates: 12 });
+      const candidates = queryReactionCandidates({ db: fixture.db }, { year: 2026, maxCandidates: 12 });
       assert.equal(candidates.length, 12);
-      const months = new Set(candidates.map((c) => new Date(c.created_at).getUTCMonth()));
+      const countsByMonth = new Map();
+      for (const c of candidates) {
+        const m = new Date(c.created_at).getUTCMonth();
+        countsByMonth.set(m, (countsByMonth.get(m) || 0) + 1);
+      }
       assert.deepEqual(
-        [...months].sort((a, b) => a - b),
-        [0, 3, 7, 11],
-        "expected burst candidates from all four active months"
+        [...countsByMonth.entries()].sort((a, b) => a[0] - b[0]),
+        [
+          [0, 3],
+          [3, 3],
+          [7, 3],
+          [11, 3],
+        ],
+        "expected balanced burst candidates across all four active months"
       );
     } finally {
-      db.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fixture.cleanup();
+    }
+
+    // Multi-bucket-per-month + short-only-burst filtering test
+    const multiBucket = createEmptyReactionDb("bender-wrapped-multi-bucket-");
+    try {
+      // 6 huge short-message-only bursts in May ("lol" x 30) that must NOT consume top-5 bucket slots.
+      for (let b = 0; b < 6; b += 1) {
+        for (let i = 0; i < 30; i += 1) {
+          multiBucket.insMsg.run(
+            `short-${b}-${i}`,
+            "c-general",
+            "u1",
+            "Shane",
+            "lol",
+            Date.UTC(2026, 4, b + 1, 18, 0, i * 10)
+          );
+        }
+      }
+      // Two substantive buckets in May: bucket A (10 msgs) and bucket B (6 msgs).
+      for (let i = 0; i < 10; i += 1) {
+        multiBucket.insMsg.run(
+          `may-a-${i}`,
+          "c-general",
+          "u1",
+          "Shane",
+          `May bucket A substantive discussion message number ${i}`,
+          Date.UTC(2026, 4, 15, 20, 0, i * 20)
+        );
+      }
+      for (let i = 0; i < 6; i += 1) {
+        multiBucket.insMsg.run(
+          `may-b-${i}`,
+          "c-general",
+          "u2",
+          "Will",
+          `May bucket B substantive discussion message number ${i}`,
+          Date.UTC(2026, 4, 20, 20, 0, i * 20)
+        );
+      }
+
+      const candidates = queryReactionCandidates({ db: multiBucket.db }, { year: 2026, maxCandidates: 2 });
+      assert.equal(candidates.length, 2);
+      // Must pick 1 message from bucket A and 1 from bucket B (distinct buckets first, ignoring short-only bursts).
+      assert.ok(candidates.some((c) => c.id.startsWith("may-a-")), "expected a candidate from May bucket A");
+      assert.ok(candidates.some((c) => c.id.startsWith("may-b-")), "expected a candidate from May bucket B");
+    } finally {
+      multiBucket.cleanup();
     }
   });
 
