@@ -40,7 +40,7 @@ jobs:
 
       - name: Assert Node and npm pins
         run: |
-          test "$(node -v)" = "v26.14.0"
+          test "$(node -v)" = "v26.15.0"
           test "$(npm -v)" = "11.21.3"
 
       - name: Install dependencies
@@ -67,7 +67,7 @@ jobs:
 
       - name: Assert Node and npm pins
         run: |
-          test "$(node -v)" = "v26.14.0"
+          test "$(node -v)" = "v26.15.0"
           test "$(npm -v)" = "11.21.3"
 
       - name: Install canvas native libraries
