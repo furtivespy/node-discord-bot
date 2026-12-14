@@ -19,9 +19,12 @@ import Starboard from "../slashcommands/util/starboard.js";
 import TestCommand from "../slashcommands/util/test.js";
 import People from "../slashcommands/util/people.js";
 import StatusUpdate from "../slashcommands/util/statusupdate.js";
+import Personality, { canManagePersonality } from "../slashcommands/util/personality.js";
+import SetPersonality from "../slashcommands/util/setpersonality.js";
 import { assertEphemeral } from "./assertEphemeral.js";
 
 const ADMINISTRATOR = String(PermissionsBitField.Flags.Administrator);
+const MANAGE_GUILD = String(PermissionsBitField.Flags.ManageGuild);
 const MANAGE_MESSAGES = String(PermissionsBitField.Flags.ManageMessages);
 
 function mockClient({ unlock = false, ownerId = "owner-1" } = {}) {
@@ -150,6 +153,15 @@ describe("commandRegistrationPayload", () => {
       );
     }
   });
+  it("clears ManageGuild defaultMemberPermissions for /personality and /setpersonality when unlocked", () => {
+    for (const command of [new Personality(client), new SetPersonality(client)]) {
+      const unlocked = commandRegistrationPayload(command, true);
+      const locked = commandRegistrationPayload(command, false);
+      assert.equal(unlocked.default_member_permissions, null, `${command.help.name} unlocked`);
+      assert.equal(locked.default_member_permissions, MANAGE_GUILD, `${command.help.name} locked`);
+      assert.equal(command.data.toJSON().default_member_permissions, MANAGE_GUILD, `${command.help.name} builder`);
+    }
+  });
 });
 
 describe("runtime administrator checks", () => {
@@ -168,6 +180,8 @@ describe("runtime administrator checks", () => {
     assert.equal(statusCanViewHealth(locked, qa), false);
     assert.equal(statusCanViewHealth(unlocked, qa), true);
     assert.equal(canViewUsage(locked, qa), false);
+    assert.equal(canManagePersonality(locked, qa), false);
+    assert.equal(canManagePersonality(unlocked, qa), true);
     assert.equal(canViewUsage(unlocked, qa), true);
   });
 

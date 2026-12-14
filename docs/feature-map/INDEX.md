@@ -85,7 +85,7 @@ Adjust bot settings for this server
 - Source: `slashcommands/util/config.js`
 - Category: admin
 - Permission: Administrator
-- Tests: `test/guildConfigOverview.test.js`, `test/qaUnlock.test.js`
+- Tests: `test/guildConfigOverview.test.js`, `test/personalityConfig.test.js`, `test/qaUnlock.test.js`
 - Subcommands: `list`, `botprefix`, `randomresponsepercent`, `markovlevel`, `enablecommand`, `disablecommand`, `skipchannel`, `unskipchannel`, `overview`
 
 ## /context
@@ -208,6 +208,16 @@ Map Discord users to real names for chat understanding (bot owner only)
 - Tests: `test/qaUnlock.test.js`
 - Subcommands: `set`, `clear`, `whois`, `list`
 
+## /personality
+
+Admin: configure AI personality, tone knobs, and unprompted chat channels.
+
+- Source: `slashcommands/util/personality.js`
+- Category: chat
+- Permission: Administrator, ManageGuild, guild-only
+- Tests: `test/personalityConfig.test.js`, `test/qaUnlock.test.js`
+- Subcommands: `set`, `view`, `reset`, `tune`, `channels add`, `channels remove`, `channels list`
+
 ## /ping
 
 Check that Bender is responding
@@ -275,12 +285,12 @@ Make the bot say something
 
 ## /setpersonality
 
-Manage the bot's AI personality.
+Alias for /personality (manage the bot's AI personality).
 
 - Source: `slashcommands/util/setpersonality.js`
 - Category: chat
-- Permission: User
-- Tests: `test/guildConfigOverview.test.js`, `test/personalityRoleFrame.test.js`
+- Permission: Administrator, ManageGuild, guild-only
+- Tests: `test/guildConfigOverview.test.js`, `test/personalityConfig.test.js`, `test/personalityRoleFrame.test.js`, `test/qaUnlock.test.js`
 - Subcommands: `set`, `view`, `reset`
 
 ## /settings

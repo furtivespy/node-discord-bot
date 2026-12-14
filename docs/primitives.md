@@ -24,7 +24,7 @@ Slash command classes loaded dynamically via `klaw` from `slashcommands/<area>/`
 
 Mention-based chat, configurable per-guild personalities, Google Search vs File Search grounding router (XOR), image generation + callout stripping, and Discord message splitting.
 
-- Code: `modules/geminiai.js`, `modules/prompt_components/`, `modules/splitForDiscord.js`, `modules/imageCallout.js`, `commands/other/ChatBot.js`, `slashcommands/util/setpersonality.js`, `slashcommands/util/prompt.js`
+- Code: `modules/geminiai.js`, `modules/personalityConfig.js`, `modules/prompt_components/`, `modules/splitForDiscord.js`, `modules/imageCallout.js`, `commands/other/ChatBot.js`, `slashcommands/util/personality.js`, `slashcommands/util/setpersonality.js`, `slashcommands/util/prompt.js`
 - ADRs: [0002](adr/0002-pr-scope-and-approved-design.md), [0003](adr/0003-agent-defaults-to-no.md)
 - Notes: Keep Google Search and File Search grounding XOR; scrub keys/tokens/URLs from errors and logs.
 

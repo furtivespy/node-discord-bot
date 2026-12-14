@@ -1,26 +1,32 @@
 import SlashCommand from "../../base/SlashCommand.js";
 
 import { SlashCommandBuilder } from "@discordjs/builders";
-import { MessageFlags } from "discord.js";
+import { MessageFlags, PermissionsBitField } from "discord.js";
 
 import { PERSONALITY_NAMES } from "../../modules/guildConfigOverview.js";
+import { canManagePersonality } from "./personality.js";
 
 const personalityChoices = Object.entries(PERSONALITY_NAMES).map(([value, label]) => ({
   name: value === "bender" ? `${label} (Default)` : label,
   value,
 }));
 
+const ALIAS_TIP = "\n_Tip: `/setpersonality` is now an alias for `/personality` — use `/personality` for tone knobs and unprompted chat channels._";
+
 class SetPersonality extends SlashCommand {
   constructor(client) {
     super(client, {
       name: "setpersonality",
-      description: "Manage the bot's AI personality.",
+      description: "Alias for /personality (manage the bot's AI personality).",
       category: "chat",
-      guildOnly: true
+      guildOnly: true,
+      permLevel: "Administrator",
     });
     this.data = new SlashCommandBuilder()
       .setName(this.help.name)
       .setDescription(this.help.description)
+      .setDMPermission(false)
+      .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageGuild)
       .addSubcommand((option) =>
         option
           .setName("set")
@@ -48,6 +54,14 @@ class SetPersonality extends SlashCommand {
   async execute(interaction) {
     if (!interaction.guild) {
         await interaction.reply({ content: "This command can only be used in a server.", flags: MessageFlags.Ephemeral });
+        return;
+    }
+
+    if (!canManagePersonality(this.client, interaction)) {
+        await interaction.reply({
+          content: "AI personality settings are only for server administrators (Manage Server or Administrator).",
+          flags: MessageFlags.Ephemeral,
+        });
         return;
     }
 
@@ -82,7 +96,7 @@ class SetPersonality extends SlashCommand {
 
     const chosenPersonality = personalityChoices.find(p => p.value === chosenPersonalityKey);
     await interaction.reply({
-      content: `AI personality set to: **${chosenPersonality ? chosenPersonality.name : chosenPersonalityKey}**.`,
+      content: `AI personality set to: **${chosenPersonality ? chosenPersonality.name : chosenPersonalityKey}**.${ALIAS_TIP}`,
     });
   }
 
@@ -94,7 +108,7 @@ class SetPersonality extends SlashCommand {
     const personalityName = currentPersonality ? currentPersonality.name : "Unknown (defaulting to Bender)";
 
     await interaction.reply({
-      content: `The current AI personality is: **${personalityName}**.`,
+      content: `The current AI personality is: **${personalityName}**.${ALIAS_TIP}`,
       flags: MessageFlags.Ephemeral,
     });
   }
@@ -105,12 +119,12 @@ class SetPersonality extends SlashCommand {
     if (settings.ai_selected_personality) {
       this.client.settings.delete(interaction.guild.id, "ai_selected_personality");
       await interaction.reply({
-        content: "AI personality has been reset to default (Bender).",
+        content: `AI personality has been reset to default (Bender).${ALIAS_TIP}`,
         flags: MessageFlags.Ephemeral,
       });
     } else {
       await interaction.reply({
-        content: "AI personality is already using the default (Bender). No changes made.",
+        content: `AI personality is already using the default (Bender). No changes made.${ALIAS_TIP}`,
         flags: MessageFlags.Ephemeral,
       });
     }

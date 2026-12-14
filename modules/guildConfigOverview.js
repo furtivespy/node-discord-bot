@@ -1,13 +1,21 @@
+import {
+  MENTION_COOLDOWN_KEYS,
+  PERSONALITY_NAMES,
+  SETTINGS_KEY as PERSONALITY_CONFIG_KEY,
+  resolvePersonalityConfig,
+  summarizeNonDefaultTone,
+} from "./personalityConfig.js";
+
 /**
  * Inventory + redacted formatter for /config overview (FUR-64).
  *
  * Source-of-truth settings this report reads:
  *
  * Enmap `settings` (per guild, merged over config.defaultSettings):
- *   prefix, randRspPct, markovLevel, ai_selected_personality,
+ *   prefix, randRspPct, markovLevel, ai_selected_personality, ai_personality_config,
  *   adminRole, modRole, systemNotice,
  *   mentionCooldown / mention_cooldown / ai_mention_cooldown / mentionCooldownMs
- *     (not written by current chat code — FUR-23 is prompt-only; still shown if set via !set)
+ *     (legacy fallback for unprompted cooldown when ai_personality_config.unprompted_cooldown_sec is unset)
  *   context_packs (FUR-62) plus legacy contextPackUrl / publishedCsvUrl / csvUrl
  *     and similar keys (yes/no only — never print the URL)
  *
@@ -24,26 +32,6 @@
  * Env / config.json (global, not dumped here):
  *   token, geminiKey, google_key, bugsnagKey, LOTR_API_KEY, BGGToken, botOwnerId, admins
  */
-const PERSONALITY_NAMES = {
-  bender: "Bender",
-  detective: "Hardboiled AI Detective",
-  zenmaster_nj: "Zen Master (New Jersey)",
-  dwarf_craftsman: "Grumpy Dwarven Craftsman",
-  ship_computer: "Ship's Computer",
-  educator_joy: "Enthusiastic Educator",
-  oracle_sigh: "Reluctant Oracle",
-  shakespeare: "Shakespearean Actor",
-  pirate_qm: "Pirate Quartermaster",
-  anxious_philosopher: "Anxious Philosopher",
-  chicago_pope: "The Chicago Pope",
-};
-
-const MENTION_COOLDOWN_KEYS = [
-  "mentionCooldown",
-  "mention_cooldown",
-  "ai_mention_cooldown",
-  "mentionCooldownMs",
-];
 
 const CONTEXT_PACK_KEYS = [
   "context_packs",
@@ -64,6 +52,7 @@ const DISPLAYED_SETTING_KEYS = new Set([
   "randRspPct",
   "markovLevel",
   "ai_selected_personality",
+  PERSONALITY_CONFIG_KEY,
   "adminRole",
   "modRole",
   "systemNotice",
@@ -252,6 +241,19 @@ function buildGuildSnapshot({
   const merged = asPlainObject(settings);
   const guildOverrides = asPlainObject(overrides);
   const personality = personalitySnapshot(merged, guildOverrides);
+  const resolvedPersonality = resolvePersonalityConfig(merged);
+  const personalityConfig = {
+    snark: resolvedPersonality.snark,
+    verbosity: resolvedPersonality.verbosity,
+    profanity: resolvedPersonality.profanity,
+    balance: resolvedPersonality.balance,
+    emoji: resolvedPersonality.emoji,
+    offLimitsConfigured: Boolean(resolvedPersonality.off_limits),
+    unpromptedChannelCount: resolvedPersonality.unprompted_channels.length,
+    unpromptedChance: resolvedPersonality.unprompted_chance,
+    unpromptedCooldownSec: resolvedPersonality.unprompted_cooldown_sec,
+    nonDefaultTone: summarizeNonDefaultTone(resolvedPersonality),
+  };
   const mentionCooldown = mentionCooldownSnapshot(merged, guildOverrides);
   const contextPack = contextPackSnapshot(merged, guildOverrides);
   const starboardChannel = starboard.starboardChannel || starboard.starboardChannelId;
@@ -260,6 +262,7 @@ function buildGuildSnapshot({
     id: String(guildId),
     name: guildName || "(unknown guild)",
     personality,
+    personalityConfig,
     prefix: settingField(merged, guildOverrides, "prefix"),
     randRspPct: settingField(merged, guildOverrides, "randRspPct"),
     markovLevel: settingField(merged, guildOverrides, "markovLevel"),
@@ -353,9 +356,16 @@ function marked(item) {
 }
 
 function formatGuildSection(snapshot) {
-  const personality = snapshot.personality.set
+  const personalityBase = snapshot.personality.set
     ? snapshot.personality.preview
     : `${snapshot.personality.preview} (default)`;
+  const toneSummary = snapshot.personalityConfig?.nonDefaultTone?.length
+    ? ` · ${snapshot.personalityConfig.nonDefaultTone.join(" · ")}`
+    : "";
+  const personality = `${personalityBase}${toneSummary}`;
+  const unprompted = snapshot.personalityConfig?.unpromptedChannelCount
+    ? `${snapshot.personalityConfig.unpromptedChannelCount} channel${snapshot.personalityConfig.unpromptedChannelCount === 1 ? "" : "s"} · ${snapshot.personalityConfig.unpromptedChance}% · ${snapshot.personalityConfig.unpromptedCooldownSec}s cooldown`
+    : "mention-only";
   const randRsp =
     snapshot.randRspPct.value === "unset"
       ? marked(snapshot.randRspPct)
@@ -385,6 +395,7 @@ function formatGuildSection(snapshot) {
   return [
     `**${snapshot.name}** — \`${snapshot.id}\``,
     `Personality: ${personality}`,
+    `Unprompted chat: ${unprompted}`,
     `Chat: prefix \`${marked(snapshot.prefix)}\` · randRsp ${randRsp} · markov ${marked(snapshot.markovLevel)} · mention cooldown ${snapshot.mentionCooldown.display}`,
     `Roles: admin ${marked(snapshot.adminRole)} · mod ${marked(snapshot.modRole)} · systemNotice ${marked(snapshot.systemNotice)}`,
     `Context pack: ${snapshot.contextPack.configured ? "yes" : "no"}`,

@@ -161,6 +161,13 @@ Bot-owner mapping of Discord user IDs to real names for chat understanding (`set
 - Seed: `config.botOwnerId` matching the invoking user and per-guild SQLite DB (`people` table).
 - Reach: `ctx.run("people", { subcommand: "list", isOwner: true })` runs against a temp SQLite DB; non-owner rejection runs with `isOwner: false`.
 
+## /personality
+
+Admin per-server AI personality, tone knobs, and unprompted chat channel config (`set`, `view`, `reset`, `tune`, `channels add`, `channels remove`, `channels list`).
+
+- Seed: `client.settings` store (provided automatically by `control-bender execute`) and `isAdmin: true` (Manage Server or Administrator).
+- Reach: `test/personalityConfig.test.js` covers settings resolution, tone prompt block generation, unprompted channel gating and cooldowns, and all `/personality` subcommands. `ctx.run("personality", { subcommand: "view", isAdmin: true })` runs offline; live tone differences and Discord autocomplete/channel picker require a real Discord test run.
+
 ## /ping
 
 Latency check replying `Pong!` and editing with round-trip latency.
@@ -212,10 +219,10 @@ Transform and echo text (`something`, `tiny`, `big`, `bubbles`, `mirror`, `flipp
 
 ## /setpersonality
 
-Manage per-guild Gemini AI personality (`set`, `view`, `reset`).
+Temporary alias for `/personality` managing the base per-guild Gemini AI personality (`set`, `view`, `reset`).
 
 - Seed: `client.settings` store (provided automatically by `control-bender execute`).
-- Reach: `ctx.run("setpersonality", { subcommand: "view" })` runs offline; personality prompt integration is tested in `test/personalityRoleFrame.test.js` and `test/guildConfigOverview.test.js`.
+- Reach: `ctx.run("setpersonality", { subcommand: "view", isAdmin: true })` runs offline; personality prompt integration is tested in `test/personalityRoleFrame.test.js` and `test/guildConfigOverview.test.js`.
 
 ## /settings
 

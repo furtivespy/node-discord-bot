@@ -1,5 +1,9 @@
 import Command from '../../base/Command.js';
 import { splitForDiscord } from '../../modules/splitForDiscord.js';
+import {
+    evaluateUnpromptedReply,
+    resolvePersonalityConfig,
+} from '../../modules/personalityConfig.js';
 class Chatbot extends Command {
     constructor(client){
         super(client, {
@@ -14,6 +18,28 @@ class Chatbot extends Command {
             aliases: ["chat"],
             permLevel: "User"
           })
+        this.unpromptedCooldowns = new Map()
+    }
+
+    async sendAiReply(message, words) {
+        const { contents, snapshot } = await this.client.geminiAI.buildContext(message, words)
+        const {response, imageResponse} = await this.client.geminiAI.generateContent(contents, snapshot)
+        const parts = response.split('||SEPARATE||').map(chunk => chunk.trim()).filter(Boolean)
+        for (let i = 0; i < parts.length; i++) {
+            const processed = i === 0
+                ? keepFirstMentions(parts[i], snapshot.displayNamesById)
+                : replaceMentionsWithNicks(parts[i], snapshot.displayNamesById)
+            const thoughts = splitForDiscord(processed)
+            for (const thought of thoughts) {
+                await message.channel.send({
+                    content: thought,
+                    allowedMentions: mentionOptions(thought, i === 0)
+                })
+            }
+        }
+        if (imageResponse) {
+            await message.channel.send({files: [imageResponse]})
+        }
     }
 
     async run (message, args, level) {
@@ -33,34 +59,29 @@ class Chatbot extends Command {
                     this.client.logger.log(`recording text starting with ${fullText.substring(0,20)}`,'log')
                     }
                 }
-                var responseChance = parseInt(message.settings.randRspPct)
-                var respond = Math.floor(Math.random() * 100)
-                if(respond < responseChance || message.mentions.users.has(this.client.user.id)){             
-                    var words = db.makeSentence(message.settings.markovLevel)
+                const mentioned = Boolean(message.mentions?.users?.has?.(this.client.user.id))
+                if (mentioned) {
+                    console.log("responding...")
+                    const words = db.makeSentence(message.settings.markovLevel)
+                    await this.sendAiReply(message, words)
+                    return
+                }
 
-                    if (message.mentions.users.has(this.client.user.id)) {
-                        console.log("responding...")
-                        const { contents, snapshot } = await this.client.geminiAI.buildContext(message, words)
-                        const {response, imageResponse} = await this.client.geminiAI.generateContent(contents, snapshot)
-                        const parts = response.split('||SEPARATE||').map(chunk => chunk.trim()).filter(Boolean)
-                        for (let i = 0; i < parts.length; i++) {
-                            const processed = i === 0
-                                ? keepFirstMentions(parts[i], snapshot.displayNamesById)
-                                : replaceMentionsWithNicks(parts[i], snapshot.displayNamesById)
-                            const thoughts = splitForDiscord(processed)
-                            for (const thought of thoughts) {
-                                await message.channel.send({
-                                    content: thought,
-                                    allowedMentions: mentionOptions(thought, i === 0)
-                                })
-                            }
-                        }
-                        if (imageResponse) {
-                            await message.channel.send({files: [imageResponse]})
-                        }
-                    } else {
-                        await message.channel.send(words)
-                    }
+                const personalityConfig = resolvePersonalityConfig(message.settings)
+                const cooldownKey = `${message.guild.id}:${message.channel.id}`
+                const now = Date.now()
+                const lastReplyAt = this.unpromptedCooldowns.get(cooldownKey) || 0
+                const decision = evaluateUnpromptedReply({
+                    config: personalityConfig,
+                    channelId: message.channel.id,
+                    now,
+                    lastReplyAt,
+                })
+                if (decision.allow) {
+                    this.unpromptedCooldowns.set(cooldownKey, now)
+                    console.log("responding unprompted...")
+                    const words = db.makeSentence(message.settings.markovLevel)
+                    await this.sendAiReply(message, words)
                 }
             }
         } catch (e) {
