@@ -7,6 +7,7 @@ import sqlite from "better-sqlite3";
 import Database from "../db/db.js";
 import {
   formatReactionEmoji,
+  handleGatewayReaction,
   parseEmojiCounts,
   topEmojisFromCounts,
   trackMessageDelete,
@@ -431,7 +432,7 @@ describe("reactionTracker live tracking (FUR-359)", () => {
     }
   });
 
-  it("drops a stale slow partial fetch that resolves after a newer event on the same message", async () => {
+  it("drops a stale slow partial fetch in the gateway handler order after a newer add or delete", async () => {
     const { db, guildId, cleanup } = createRealGuildDb();
     try {
       const client = createMockClient({ db });
@@ -460,22 +461,53 @@ describe("reactionTracker live tracking (FUR-359)", () => {
         },
       };
 
-      // Start slow partial add (will eventually resolve with count: 2)
-      const slowPromise = trackReactionAdd(client, slowPartial);
+      // Gateway handler claims sequence BEFORE awaiting reaction.fetch()
+      const slowPromise = handleGatewayReaction(client, slowPartial, "add");
 
-      // Newer event arrives and commits count: 5 while slow fetch is still in flight
-      await trackReactionAdd(client, {
-        partial: false,
-        message: slowFetchedMsg,
-        emoji: { name: "🔥" },
-        count: 5,
-      });
+      // Newer non-partial add arrives and commits count: 5 while slow gateway fetch is in flight
+      await handleGatewayReaction(
+        client,
+        {
+          partial: false,
+          message: slowFetchedMsg,
+          emoji: { name: "🔥" },
+          count: 5,
+        },
+        "add"
+      );
       assert.equal(db.getMessageReaction("m-race-1").total_count, 5);
 
-      // Release slow fetch — it must be dropped and NOT overwrite 5 with 2
+      // Release slow gateway fetch — stale count: 2 must be dropped and NOT overwrite 5
       releaseSlowFetch();
-      assert.equal(await slowPromise, false);
+      assert.equal(await slowPromise, true);
       assert.equal(db.getMessageReaction("m-race-1").total_count, 5);
+
+      // Now test slow gateway partial fetch vs messageDelete (must not resurrect deleted row)
+      let releaseDeleteRace;
+      const deleteGate = new Promise((resolve) => {
+        releaseDeleteRace = resolve;
+      });
+      const deleteRacePartial = {
+        partial: true,
+        emoji: { name: "🔥" },
+        count: null,
+        message: { id: "m-race-1", guildId, partial: true, async fetch() { return slowFetchedMsg; } },
+        async fetch() {
+          await deleteGate;
+          this.partial = false;
+          this.count = 6;
+          this.message = slowFetchedMsg;
+          return this;
+        },
+      };
+
+      const slowDeleteRacePromise = handleGatewayReaction(client, deleteRacePartial, "add");
+      trackMessageDelete(client, { id: "m-race-1", guildId });
+      assert.equal(db.getMessageReaction("m-race-1"), null);
+
+      releaseDeleteRace();
+      await slowDeleteRacePromise;
+      assert.equal(db.getMessageReaction("m-race-1"), null);
     } finally {
       cleanup();
     }

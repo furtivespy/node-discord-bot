@@ -17,10 +17,9 @@ import database from "./db/db.js";
 import { createGeminiAI } from "./modules/geminiai.js";
 import { archiveLiveMessage } from "./modules/chatArchive.js";
 import {
+  handleGatewayReaction,
   trackMessageDelete,
   trackMessageDeleteBulk,
-  trackReactionAdd,
-  trackReactionRemove,
   trackReactionRemoveAll,
   trackReactionRemoveEmoji,
 } from "./modules/reactionTracker.js";
@@ -647,20 +646,8 @@ client.on('raw', async event => {
 });
 */
 client.on("messageReactionAdd", async (reaction, user) => {
-  if (reaction.partial) {
-    try {
-      await reaction.fetch();
-    } catch (e) {
-      client.logger.log(e, "warn");
-      return;
-    }
-  }
-  try {
-    await trackReactionAdd(client, reaction);
-  } catch (e) {
-    client.logger.log(e, "error");
-  }
-  if (!reaction.message.guild) {
+  const ready = await handleGatewayReaction(client, reaction, "add");
+  if (!ready || !reaction.message.guild) {
     return;
   }
   const settings = client.getSettings(reaction.message.guild);
@@ -680,20 +667,8 @@ client.on("messageReactionAdd", async (reaction, user) => {
 });
 
 client.on("messageReactionRemove", async (reaction, user) => {
-  if (reaction.partial) {
-    try {
-      await reaction.fetch();
-    } catch (e) {
-      client.logger.log(e, "warn");
-      return;
-    }
-  }
-  try {
-    await trackReactionRemove(client, reaction);
-  } catch (e) {
-    client.logger.log(e, "error");
-  }
-  if (!reaction.message.guild) {
+  const ready = await handleGatewayReaction(client, reaction, "remove");
+  if (!ready || !reaction.message.guild) {
     return;
   }
   const settings = client.getSettings(reaction.message.guild);

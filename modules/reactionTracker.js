@@ -221,15 +221,15 @@ function saveMessageReactionRow(
   return true;
 }
 
-async function trackReactionAdd(client, reaction) {
+async function trackReactionAdd(client, reaction, { eventSeq = null } = {}) {
   const initialGuildId = reaction?.message?.guild?.id || reaction?.message?.guildId || null;
   const initialMessageId = reaction?.message?.id || null;
-  const eventSeq = claimMessageEventSeq(initialGuildId, initialMessageId);
+  const seq = eventSeq ?? claimMessageEventSeq(initialGuildId, initialMessageId);
 
   const message = await resolveReactionMessage(reaction, client?.logger);
   if (!isTrackableReactionMessage(client, message)) return false;
 
-  if (!isLatestMessageEventSeq(initialGuildId || message.guild.id, initialMessageId || message.id, eventSeq)) {
+  if (!isLatestMessageEventSeq(initialGuildId || message.guild.id, initialMessageId || message.id, seq)) {
     return false;
   }
 
@@ -281,10 +281,10 @@ async function trackReactionAdd(client, reaction) {
   });
 }
 
-async function trackReactionRemove(client, reaction) {
+async function trackReactionRemove(client, reaction, { eventSeq = null } = {}) {
   const fallbackGuildId = reaction?.message?.guild?.id || reaction?.message?.guildId || null;
   const fallbackMessageId = reaction?.message?.id || null;
-  const eventSeq = claimMessageEventSeq(fallbackGuildId, fallbackMessageId);
+  const seq = eventSeq ?? claimMessageEventSeq(fallbackGuildId, fallbackMessageId);
   const emoji = reaction?.emoji || reaction?._emoji;
 
   const message = await resolveReactionMessage(reaction, client?.logger);
@@ -292,7 +292,7 @@ async function trackReactionRemove(client, reaction) {
   const messageId = message?.id || fallbackMessageId;
   if (!guildId || !messageId) return false;
 
-  if (!isLatestMessageEventSeq(fallbackGuildId || guildId, fallbackMessageId || messageId, eventSeq)) {
+  if (!isLatestMessageEventSeq(fallbackGuildId || guildId, fallbackMessageId || messageId, seq)) {
     return false;
   }
 
@@ -437,9 +437,39 @@ function trackMessageDeleteBulk(client, messages, channel = null) {
   return client.getDatabase(guildId).deleteMessageReactions(ids);
 }
 
+async function handleGatewayReaction(client, reaction, mode) {
+  const guildId = reaction?.message?.guild?.id || reaction?.message?.guildId || null;
+  const messageId = reaction?.message?.id || null;
+  const eventSeq = claimMessageEventSeq(guildId, messageId);
+
+  if (reaction?.partial && typeof reaction.fetch === "function") {
+    try {
+      await reaction.fetch();
+    } catch (error) {
+      if (!isExpectedDiscordFetchError(error)) {
+        client?.logger?.log?.(error, "warn");
+      }
+      return false;
+    }
+  }
+
+  try {
+    if (mode === "add") {
+      await trackReactionAdd(client, reaction, { eventSeq });
+    } else {
+      await trackReactionRemove(client, reaction, { eventSeq });
+    }
+  } catch (error) {
+    client?.logger?.log?.(error, "error");
+  }
+  return true;
+}
+
 export {
+  claimMessageEventSeq,
   findMatchingEmojiKey,
   formatReactionEmoji,
+  handleGatewayReaction,
   isTrackableReactionMessage,
   parseEmojiCounts,
   resolveReactionMessage,
