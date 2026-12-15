@@ -388,6 +388,99 @@ describe("reactionTracker live tracking (FUR-359)", () => {
     }
   });
 
+  it("does not drop stored total to 1 on non-partial U+FE0F cache miss with count 1", async () => {
+    const { db, guildId, cleanup } = createRealGuildDb();
+    try {
+      const client = createMockClient({ db });
+      const cachedTenHearts = makeMessage({
+        id: "m-heart-10",
+        guildId,
+        channelId: "c-general",
+        authorId: "u-1",
+        reactionsCache: new Map([["❤️", { count: 10, emoji: { name: "❤️" } }]]),
+      });
+
+      // Non-partial add where discord.js missed cache key "❤️" and emitted stub "❤" with count: 1
+      assert.equal(
+        await trackReactionAdd(client, {
+          partial: false,
+          message: cachedTenHearts,
+          emoji: { name: "❤" },
+          count: 1,
+        }),
+        true
+      );
+      let row = db.getMessageReaction("m-heart-10");
+      assert.ok(row);
+      assert.ok(row.total_count >= 10, `expected total_count >= 10, got ${row.total_count}`);
+
+      // Another non-partial stub "❤" with count: 1 when DB already has 10 must not fall to 1
+      assert.equal(
+        await trackReactionAdd(client, {
+          partial: false,
+          message: cachedTenHearts,
+          emoji: { name: "❤" },
+          count: 1,
+        }),
+        true
+      );
+      row = db.getMessageReaction("m-heart-10");
+      assert.equal(row.total_count, 11);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("drops a stale slow partial fetch that resolves after a newer event on the same message", async () => {
+    const { db, guildId, cleanup } = createRealGuildDb();
+    try {
+      const client = createMockClient({ db });
+      let releaseSlowFetch;
+      const slowGate = new Promise((resolve) => {
+        releaseSlowFetch = resolve;
+      });
+
+      const slowFetchedMsg = makeMessage({
+        id: "m-race-1",
+        guildId,
+        channelId: "c-general",
+        authorId: "u-1",
+      });
+      const slowPartial = {
+        partial: true,
+        emoji: { name: "🔥" },
+        count: null,
+        message: { id: "m-race-1", guildId, partial: true, async fetch() { return slowFetchedMsg; } },
+        async fetch() {
+          await slowGate;
+          this.partial = false;
+          this.count = 2;
+          this.message = slowFetchedMsg;
+          return this;
+        },
+      };
+
+      // Start slow partial add (will eventually resolve with count: 2)
+      const slowPromise = trackReactionAdd(client, slowPartial);
+
+      // Newer event arrives and commits count: 5 while slow fetch is still in flight
+      await trackReactionAdd(client, {
+        partial: false,
+        message: slowFetchedMsg,
+        emoji: { name: "🔥" },
+        count: 5,
+      });
+      assert.equal(db.getMessageReaction("m-race-1").total_count, 5);
+
+      // Release slow fetch — it must be dropped and NOT overwrite 5 with 2
+      releaseSlowFetch();
+      assert.equal(await slowPromise, false);
+      assert.equal(db.getMessageReaction("m-race-1").total_count, 5);
+    } finally {
+      cleanup();
+    }
+  });
+
   it("enforces archive privacy rules and stores no message content", async () => {
     const { db, guildId, cleanup } = createRealGuildDb();
     try {

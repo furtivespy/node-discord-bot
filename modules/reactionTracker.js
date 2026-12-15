@@ -10,6 +10,34 @@
 import { isChannelArchiveEligible } from "./chatArchive.js";
 
 const EXPECTED_DISCORD_FETCH_CODES = new Set([403, 404, 10003, 10008, 50001, 50013]);
+const MAX_TRACKED_SEQ_KEYS = 10_000;
+let globalEventSeq = 0;
+const latestSeqByMessage = new Map();
+
+function messageSeqKey(guildId, messageId) {
+  return guildId && messageId ? `${guildId}:${messageId}` : null;
+}
+
+function claimMessageEventSeq(guildId, messageId) {
+  const key = messageSeqKey(guildId, messageId);
+  if (!key) return null;
+  globalEventSeq += 1;
+  if (latestSeqByMessage.has(key)) {
+    latestSeqByMessage.delete(key);
+  } else if (latestSeqByMessage.size >= MAX_TRACKED_SEQ_KEYS) {
+    const oldestKey = latestSeqByMessage.keys().next().value;
+    if (oldestKey !== undefined) latestSeqByMessage.delete(oldestKey);
+  }
+  latestSeqByMessage.set(key, globalEventSeq);
+  return globalEventSeq;
+}
+
+function isLatestMessageEventSeq(guildId, messageId, seq) {
+  if (seq == null) return true;
+  const key = messageSeqKey(guildId, messageId);
+  if (!key) return true;
+  return latestSeqByMessage.get(key) === seq;
+}
 
 function isExpectedDiscordFetchError(error) {
   const code = error?.status ?? error?.httpStatus ?? error?.code;
@@ -144,6 +172,32 @@ function lookupCachedReactionCount(message, emoji) {
   return 0;
 }
 
+function resolveNextEmojiCount({ mode, reactionCount, cachedCount, prevCount }) {
+  const hasPositiveReaction = Number.isInteger(reactionCount) && reactionCount > 0;
+  if (mode === "add") {
+    if (hasPositiveReaction) {
+      // Guard against discord.js cache-key misses (e.g. U+FE0F mismatch) that create
+      // a fresh stub reaction with count 1 even though the cache or DB already holds more.
+      if (cachedCount > reactionCount) {
+        return Math.max(cachedCount, prevCount + 1);
+      }
+      if (prevCount > reactionCount) {
+        return prevCount + 1;
+      }
+      return reactionCount;
+    }
+    return cachedCount > 0 ? Math.max(cachedCount, prevCount + 1) : prevCount + 1;
+  }
+
+  if (hasPositiveReaction) {
+    return cachedCount > reactionCount ? cachedCount : reactionCount;
+  }
+  if (reactionCount === 0) {
+    return cachedCount > 0 ? cachedCount : 0;
+  }
+  return Math.max(0, prevCount - 1);
+}
+
 function saveMessageReactionRow(
   db,
   { messageId, guildId, channelId, authorId, isBot, createdAt, emojiCounts }
@@ -168,8 +222,16 @@ function saveMessageReactionRow(
 }
 
 async function trackReactionAdd(client, reaction) {
+  const initialGuildId = reaction?.message?.guild?.id || reaction?.message?.guildId || null;
+  const initialMessageId = reaction?.message?.id || null;
+  const eventSeq = claimMessageEventSeq(initialGuildId, initialMessageId);
+
   const message = await resolveReactionMessage(reaction, client?.logger);
   if (!isTrackableReactionMessage(client, message)) return false;
+
+  if (!isLatestMessageEventSeq(initialGuildId || message.guild.id, initialMessageId || message.id, eventSeq)) {
+    return false;
+  }
 
   const emoji = reaction.emoji || reaction._emoji;
   const emojiKey = formatReactionEmoji(emoji);
@@ -182,19 +244,18 @@ async function trackReactionAdd(client, reaction) {
     : seedEmojiCountsFromMessage(message);
 
   const matchedKey = findMatchingEmojiKey(emojiCounts, emoji);
-  const prevCount = matchedKey ? emojiCounts[matchedKey] || 0 : 0;
+  const storedPrevCount = existing && matchedKey ? emojiCounts[matchedKey] || 0 : 0;
   if (matchedKey && matchedKey !== emojiKey) {
     delete emojiCounts[matchedKey];
   }
 
-  let nextCount;
-  if (Number.isInteger(reaction.count) && reaction.count > 0) {
-    nextCount = reaction.count;
-  } else {
-    const cachedCount = lookupCachedReactionCount(message, emoji);
-    nextCount = cachedCount > 0 ? cachedCount : prevCount + 1;
-  }
-  emojiCounts[emojiKey] = nextCount;
+  const cachedCount = lookupCachedReactionCount(message, emoji);
+  emojiCounts[emojiKey] = resolveNextEmojiCount({
+    mode: "add",
+    reactionCount: reaction.count,
+    cachedCount,
+    prevCount: storedPrevCount,
+  });
 
   if (sumCounts(emojiCounts) <= 0) {
     db.deleteMessageReaction(message.id);
@@ -223,12 +284,17 @@ async function trackReactionAdd(client, reaction) {
 async function trackReactionRemove(client, reaction) {
   const fallbackGuildId = reaction?.message?.guild?.id || reaction?.message?.guildId || null;
   const fallbackMessageId = reaction?.message?.id || null;
+  const eventSeq = claimMessageEventSeq(fallbackGuildId, fallbackMessageId);
   const emoji = reaction?.emoji || reaction?._emoji;
 
   const message = await resolveReactionMessage(reaction, client?.logger);
   const guildId = message?.guild?.id || message?.guildId || fallbackGuildId;
   const messageId = message?.id || fallbackMessageId;
   if (!guildId || !messageId) return false;
+
+  if (!isLatestMessageEventSeq(fallbackGuildId || guildId, fallbackMessageId || messageId, eventSeq)) {
+    return false;
+  }
 
   const db = client.getDatabase(guildId);
   const existing = db.getMessageReaction(messageId);
@@ -239,18 +305,17 @@ async function trackReactionRemove(client, reaction) {
     const emojiCounts = seedEmojiCountsFromMessage(message);
     if (emojiKey) {
       const matchedKey = findMatchingEmojiKey(emojiCounts, emoji);
-      if (Number.isInteger(reaction.count) && reaction.count > 0) {
-        if (matchedKey && matchedKey !== emojiKey) delete emojiCounts[matchedKey];
-        emojiCounts[emojiKey] = reaction.count;
-      } else if (reaction.count === 0) {
-        const cachedCount = lookupCachedReactionCount(message, emoji);
-        if (cachedCount > 0) {
-          if (matchedKey && matchedKey !== emojiKey) delete emojiCounts[matchedKey];
-          emojiCounts[emojiKey] = cachedCount;
-        } else if (matchedKey) {
-          delete emojiCounts[matchedKey];
-        }
-      }
+      const prevCount = matchedKey ? emojiCounts[matchedKey] || 0 : 0;
+      const cachedCount = lookupCachedReactionCount(message, emoji);
+      const nextCount = resolveNextEmojiCount({
+        mode: "remove",
+        reactionCount: reaction.count,
+        cachedCount,
+        prevCount,
+      });
+      if (matchedKey && matchedKey !== emojiKey) delete emojiCounts[matchedKey];
+      if (nextCount > 0) emojiCounts[emojiKey] = nextCount;
+      else delete emojiCounts[emojiKey];
     }
     if (sumCounts(emojiCounts) <= 0) return false;
     const authorId = message.author?.id || null;
@@ -270,15 +335,13 @@ async function trackReactionRemove(client, reaction) {
   const matchedKey = findMatchingEmojiKey(emojiCounts, emoji);
   if (matchedKey) {
     const prevCount = emojiCounts[matchedKey] || 0;
-    let nextCount;
-    if (Number.isInteger(reaction.count) && reaction.count > 0) {
-      nextCount = reaction.count;
-    } else if (reaction.count === 0) {
-      const cachedCount = lookupCachedReactionCount(message, emoji);
-      nextCount = cachedCount > 0 ? cachedCount : 0;
-    } else {
-      nextCount = Math.max(0, prevCount - 1);
-    }
+    const cachedCount = lookupCachedReactionCount(message, emoji);
+    const nextCount = resolveNextEmojiCount({
+      mode: "remove",
+      reactionCount: reaction.count,
+      cachedCount,
+      prevCount,
+    });
     if (nextCount <= 0) {
       delete emojiCounts[matchedKey];
     } else {
@@ -305,6 +368,7 @@ function trackReactionRemoveEmoji(client, reaction) {
   const emoji = reaction?.emoji || reaction?._emoji;
   if (!guildId || !messageId || !emoji) return false;
 
+  claimMessageEventSeq(guildId, messageId);
   const db = client.getDatabase(guildId);
   const existing = db.getMessageReaction(messageId);
   if (!existing) return false;
@@ -329,6 +393,7 @@ function trackReactionRemoveAll(client, message) {
   const guildId = message?.guild?.id || message?.guildId || null;
   const messageId = message?.id || null;
   if (!guildId || !messageId) return false;
+  claimMessageEventSeq(guildId, messageId);
   return client.getDatabase(guildId).deleteMessageReaction(messageId);
 }
 
@@ -336,6 +401,7 @@ function trackMessageDelete(client, message) {
   const guildId = message?.guild?.id || message?.guildId || null;
   const messageId = message?.id || null;
   if (!guildId || !messageId) return false;
+  claimMessageEventSeq(guildId, messageId);
   return client.getDatabase(guildId).deleteMessageReaction(messageId);
 }
 
@@ -365,6 +431,9 @@ function trackMessageDeleteBulk(client, messages, channel = null) {
   }
 
   if (!guildId || ids.length === 0) return 0;
+  for (const id of ids) {
+    claimMessageEventSeq(guildId, id);
+  }
   return client.getDatabase(guildId).deleteMessageReactions(ids);
 }
 
