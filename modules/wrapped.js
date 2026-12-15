@@ -8,12 +8,18 @@
  *   4. Bender's roast of the year (with big topics)
  */
 import { EmbedBuilder } from "discord.js";
-import { fetchTopReactedMessages } from "./wrappedReactions.js";
+import {
+  fetchTopReactedMessages,
+  formatTrackedReactedMessages,
+} from "./wrappedReactions.js";
 import { MAX_ROAST_CHARS, generateWrappedTopicsAndRoast } from "./wrappedRoast.js";
 import {
   analyzeWordsAndCatchphrases,
+  getReactionTrackingStartedAt,
+  isYearFullyTrackedForReactions,
   listCuratedPhrases,
   queryReactionCandidates,
+  queryTopTrackedReactions,
   queryYearMessages,
   queryYearStats,
   sampleMessagesByMonth,
@@ -367,19 +373,69 @@ async function generateGuildWrapped({
     guildMembersCache,
   });
 
-  const candidates = queryReactionCandidates(db, {
+  const reactionLimit = 5;
+  const fullyTracked = isYearFullyTrackedForReactions(db, resolvedYear);
+  const trackedReactions = queryTopTrackedReactions(db, {
     year: resolvedYear,
-    maxCandidates: maxReactionFetches || 40,
+    limit: reactionLimit,
   });
 
-  const reactions = await reactionFetcher({
-    guild,
-    candidates,
-    limit: 5,
-    maxFetches: maxReactionFetches || 40,
-    delayMs,
-    logger: client.logger,
-  });
+  let reactions;
+  if (fullyTracked) {
+    reactions = await formatTrackedReactedMessages({
+      guild,
+      rows: trackedReactions,
+      delayMs,
+    });
+  } else {
+    const trackingStartedAt = getReactionTrackingStartedAt(db);
+    const untrackedCandidates = queryReactionCandidates(db, {
+      year: resolvedYear,
+      maxCandidates: maxReactionFetches || 40,
+      beforeMs: trackingStartedAt,
+      excludeTracked: true,
+    });
+
+    const fallbackResult =
+      untrackedCandidates.length > 0
+        ? await reactionFetcher({
+            guild,
+            candidates: untrackedCandidates,
+            limit: reactionLimit,
+            maxFetches: maxReactionFetches || 40,
+            delayMs,
+            logger: client.logger,
+          })
+        : { items: [], fetchedCount: 0, candidateCount: 0 };
+
+    if (trackedReactions.length === 0) {
+      reactions = fallbackResult;
+    } else {
+      const trackedFormatted = await formatTrackedReactedMessages({
+        guild,
+        rows: trackedReactions,
+        delayMs,
+      });
+      const byId = new Map();
+      for (const item of trackedFormatted.items) {
+        byId.set(item.id, item);
+      }
+      for (const item of fallbackResult.items || []) {
+        if (!byId.has(item.id)) {
+          byId.set(item.id, item);
+        }
+      }
+      const mergedItems = [...byId.values()]
+        .sort((a, b) => b.totalReactions - a.totalReactions || b.createdAt - a.createdAt)
+        .slice(0, reactionLimit);
+      reactions = {
+        items: mergedItems,
+        fetchedCount: fallbackResult.fetchedCount || 0,
+        candidateCount: trackedReactions.length + (fallbackResult.candidateCount || 0),
+        source: "merged",
+      };
+    }
+  }
 
   const monthlySamples = sampleMessagesByMonth(db, {
     year: resolvedYear,

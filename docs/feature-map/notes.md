@@ -284,8 +284,8 @@ Wikipedia article summary lookup with OpenSearch autocomplete.
 
 Admin year-end recap command (`preview`, `post`, `phrase add`, `phrase remove`, `phrase list`) rendering four section embeds (year in numbers + people awards, most reacted posts, words of the year + catchphrase counter, and Bender's personality-aware roast with Gemini-clustered topics).
 
-- Seed: per-guild SQLite DB (`chat_messages`, `starboard`, `people`), `client.settings` (`wrapped_phrases`, `ai_selected_personality`), `isAdmin: true`, and stubbed `client.geminiAI` for offline runs.
-- Reach: `test/wrappedStats.test.js` and `test/wrappedCommand.test.js` cover SQLite stats queries, catchphrase fuzzy matching, curated phrase CRUD, runtime reaction fetching, Gemini topic/roast generation, and admin gating; `scripts/control-fixtures/wrapped.js` exercises `/wrapped preview` offline. Live Discord reaction fetching, embed rendering, and Gemini topic/roast generation require a real Discord test run.
+- Seed: per-guild SQLite DB (`chat_messages`, `message_reactions`, `reaction_tracking_meta`, `starboard`, `people`), `client.settings` (`wrapped_phrases`, `ai_selected_personality`), `isAdmin: true`, and stubbed `client.geminiAI` for offline runs.
+- Reach: `test/wrappedStats.test.js`, `test/wrappedCommand.test.js`, and `test/reactionTracker.test.js` cover SQLite stats queries, live reaction tracking (`message_reactions`), partial-year fallback merging, catchphrase fuzzy matching, curated phrase CRUD, runtime reaction fetching, Gemini topic/roast generation, and admin gating; `scripts/control-fixtures/wrapped.js` exercises `/wrapped preview` offline. Live Discord reaction events, embed rendering, and Gemini topic/roast generation require a real Discord test run.
 
 ## /xkcd
 

@@ -1,10 +1,12 @@
 /**
- * Runtime Discord reaction fetcher for Bender Wrapped (FUR-339).
+ * Reaction formatter and legacy runtime Discord reaction fetcher for Bender
+ * Wrapped (FUR-339, FUR-359).
  *
- * Reaction counts are not persisted in SQLite. This module fetches reaction
- * counts politely from Discord for a bounded candidate set (starboard +
- * high-activity messages) and caches results ONLY for the duration of a single
- * Wrapped run.
+ * For years fully covered by live tracking (`message_reactions`), Wrapped formats
+ * tracked rows directly without fetching messages from Discord. For pre-tracking
+ * periods (e.g. Wrapped 2026 before tracking started), `fetchTopReactedMessages`
+ * fetches reaction counts politely for untracked candidate messages and merges
+ * them with tracked results for the duration of a single Wrapped run.
  */
 
 const DEFAULT_MAX_FETCHES = 40;
@@ -256,6 +258,62 @@ async function fetchTopReactedMessages({
   };
 }
 
+/**
+ * Format rows read from `message_reactions` into the shape expected by
+ * `buildReactionsEmbed`, resolving server display names without fetching
+ * messages from Discord.
+ */
+async function formatTrackedReactedMessages({
+  guild,
+  rows = [],
+  delayMs = DEFAULT_DELAY_MS,
+} = {}) {
+  const runMemberCache = new Map();
+  let memberFetches = 0;
+  const onMemberFetch = async (waitMs) => {
+    if (memberFetches > 0 && waitMs > 0) {
+      await sleep(waitMs);
+    }
+    memberFetches += 1;
+  };
+
+  const items = [];
+  for (const row of rows) {
+    if (!row?.id || !row?.channel_id) continue;
+    const totalReactions = Number(row.totalReactions ?? row.total_count ?? 0);
+    if (totalReactions <= 0) continue;
+
+    const authorName = await resolveServerAuthorName({
+      authorId: row.author_id,
+      discordMessage: null,
+      guild,
+      candidate: row,
+      memberCache: runMemberCache,
+      delayMs,
+      onMemberFetch,
+    });
+
+    items.push({
+      id: row.id,
+      channelId: row.channel_id,
+      authorId: row.author_id,
+      authorName,
+      content: String(row.content || "").trim(),
+      totalReactions,
+      topEmojis: Array.isArray(row.topEmojis) ? row.topEmojis : [],
+      jumpUrl: buildJumpUrl(guild?.id || row.guild_id || "0", row.channel_id, row.id),
+      createdAt: Number(row.created_at || 0),
+    });
+  }
+
+  return {
+    items,
+    fetchedCount: 0,
+    candidateCount: rows.length,
+    source: "tracked",
+  };
+}
+
 export {
   DEFAULT_DELAY_MS,
   DEFAULT_MAX_FETCHES,
@@ -263,6 +321,7 @@ export {
   buildJumpUrl,
   extractMemberDisplayName,
   fetchTopReactedMessages,
+  formatTrackedReactedMessages,
   resolveServerAuthorName,
   summarizeMessageReactions,
 };

@@ -6,7 +6,7 @@ ADRs live in [docs/adr/](adr/).
 
 ## Guild storage (SQLite & Enmap)
 
-Per-guild SQLite databases (`data/<guildId>.sqlite` locally, `/data/<guildId>.sqlite` on Fly) storing Markov chains, starboard records, real-name mappings (`people`), archived messages (`chat_messages`), backfill progress, and transcript exports; plus Enmap key-value stores (`settings`, `exclusions`, `gamedata`, `skipChannels`, `usagePulse`).
+Per-guild SQLite databases (`data/<guildId>.sqlite` locally, `/data/<guildId>.sqlite` on Fly) storing Markov chains, starboard records, live message reaction counts (`message_reactions`), real-name mappings (`people`), archived messages (`chat_messages`), backfill progress, and transcript exports; plus Enmap key-value stores (`settings`, `exclusions`, `gamedata`, `skipChannels`, `usagePulse`).
 
 - Code: `db/db.js`, `modules/enmap.js`, `config.js`, `BenderBot.js` (`getDatabase`, `getSettings`, `getExclusions`, `getSkipChannels`, `getGameData`)
 - ADRs: [0001](adr/0001-data-scope-changes-need-migration.md), [0003](adr/0003-agent-defaults-to-no.md)

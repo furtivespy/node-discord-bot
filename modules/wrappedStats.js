@@ -1,10 +1,12 @@
 /**
  * Year-end Wrapped stats queries, word/phrase analysis, catchphrase counter,
- * and monthly message sampling (FUR-339).
+ * and monthly message sampling (FUR-339, FUR-359).
  *
  * Reads only the calling guild's SQLite database (`chat_messages`, `starboard`,
- * `people`) and guild-scoped curated phrases from `settings.wrapped_phrases`.
+ * `message_reactions`, `people`) and guild-scoped curated phrases from
+ * `settings.wrapped_phrases`.
  */
+import { topEmojisFromCounts } from "./reactionTracker.js";
 
 const MAX_CURATED_PHRASES = 25;
 const MAX_PHRASE_LENGTH = 120;
@@ -204,6 +206,13 @@ const IMAGE_PLACEHOLDER_RE = /\[image:[^\]]*\]/gi;
 
 function rawSqlite(db) {
   return db?.db || db;
+}
+
+function hasTable(sqlite, tableName) {
+  const row = sqlite
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(tableName);
+  return Boolean(row);
 }
 
 function yearBoundsUtc(year = new Date().getUTCFullYear()) {
@@ -637,11 +646,25 @@ function interleaveByMonth(rows, prepareMonthRows = orderEvenly) {
  *    15-minute windows and capped per bucket before taking extra messages
  *    from the same conversation.
  */
-function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
+function queryReactionCandidates(
+  db,
+  { year, maxCandidates = 40, beforeMs = null, excludeTracked = false } = {}
+) {
   const cap = Math.floor(Number(maxCandidates));
   if (!Number.isFinite(cap) || cap <= 0) return [];
   const sqlite = rawSqlite(db);
   const { startMs, endMs } = yearBoundsUtc(year);
+  const effectiveEndMs = Number.isFinite(beforeMs) ? Math.min(endMs, beforeMs) : endMs;
+  if (effectiveEndMs <= startMs) return [];
+
+  const filterTracked = Boolean(excludeTracked) && hasTable(sqlite, "message_reactions");
+  const notTrackedSql = filterTracked
+    ? "AND NOT EXISTS (SELECT 1 FROM message_reactions mr WHERE mr.message_id = cm.id)"
+    : "";
+  const notTrackedPlainSql = filterTracked
+    ? "AND NOT EXISTS (SELECT 1 FROM message_reactions mr WHERE mr.message_id = chat_messages.id)"
+    : "";
+
   const seen = new Set();
   const candidates = [];
 
@@ -658,10 +681,11 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
        FROM starboard s
        JOIN chat_messages cm ON cm.id = s.message
        WHERE cm.created_at >= ? AND cm.created_at < ? AND cm.is_bot = 0
+         ${notTrackedSql}
        GROUP BY cm.id, cm.channel_id, cm.author_id, cm.author_name, cm.content, cm.created_at
        ORDER BY cm.created_at ASC, cm.id ASC`
     )
-    .all(startMs, endMs);
+    .all(startMs, effectiveEndMs);
 
   // Group starboard rows by distinct-emoji hit count (descending) so posts that
   // crossed the starboard threshold on multiple distinct emojis are fetched first,
@@ -708,6 +732,7 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
                   COUNT(*) AS bucket_count
            FROM chat_messages
            WHERE created_at >= ? AND created_at < ? AND is_bot = 0
+             ${notTrackedPlainSql}
            GROUP BY channel_id, bucket
            HAVING SUM(CASE WHEN LENGTH(TRIM(content)) >= 15 THEN 1 ELSE 0 END) > 0
          ),
@@ -736,15 +761,17 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
              ON cm.channel_id = tb.channel_id
             AND cm.created_at >= tb.bucket * 900000
             AND cm.created_at < (tb.bucket + 1) * 900000
-           WHERE cm.is_bot = 0
+           WHERE cm.created_at >= ? AND cm.created_at < ?
+             AND cm.is_bot = 0
              AND LENGTH(TRIM(cm.content)) >= 15
+             ${notTrackedSql}
          )
          SELECT id, channel_id, author_id, author_name, content, created_at, month, bucket_count, bucket_msg_rank
          FROM ranked_messages
          WHERE bucket_msg_rank <= ?
          ORDER BY bucket_msg_rank ASC, bucket_count DESC, LENGTH(content) DESC, created_at ASC, id ASC`
       )
-      .all(startMs, endMs, remaining);
+      .all(startMs, effectiveEndMs, startMs, effectiveEndMs, remaining);
 
     const orderedBurstRows = interleaveByMonth(burstRows, (monthRows) => monthRows);
     for (const row of orderedBurstRows) {
@@ -764,6 +791,105 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
   }
 
   return candidates;
+}
+
+/**
+ * Read persisted tracking start timestamp (epoch ms) from `reaction_tracking_meta`.
+ * Returns null if the table or row does not exist.
+ */
+function getReactionTrackingStartedAt(db) {
+  if (typeof db?.getReactionTrackingStartedAt === "function") {
+    return db.getReactionTrackingStartedAt();
+  }
+  const sqlite = rawSqlite(db);
+  if (!sqlite || typeof sqlite.prepare !== "function") return null;
+  if (!hasTable(sqlite, "reaction_tracking_meta")) return null;
+  const row = sqlite.prepare("SELECT started_at FROM reaction_tracking_meta WHERE id = 1").get();
+  return row && Number.isFinite(row.started_at) ? Number(row.started_at) : null;
+}
+
+/**
+ * True only when live reaction tracking started on or before the start of `year`
+ * (UTC Jan 1 00:00:00), meaning `message_reactions` covers the entire year and
+ * legacy candidate sampling is not needed.
+ */
+function isYearFullyTrackedForReactions(db, year) {
+  const startedAt = getReactionTrackingStartedAt(db);
+  if (!Number.isFinite(startedAt)) return false;
+  const { startMs } = yearBoundsUtc(year);
+  return startedAt <= startMs;
+}
+
+/**
+ * Return the subset of `messageIds` already present in `message_reactions`
+ * so partial-year fallback runs avoid re-fetching already-tracked messages.
+ */
+function queryTrackedReactionIds(db, messageIds = []) {
+  const tracked = new Set();
+  if (!Array.isArray(messageIds) || messageIds.length === 0) return tracked;
+  const sqlite = rawSqlite(db);
+  if (!sqlite || typeof sqlite.prepare !== "function") return tracked;
+  if (!hasTable(sqlite, "message_reactions")) return tracked;
+
+  const uniqueIds = [...new Set(messageIds.filter(Boolean).map(String))];
+  if (uniqueIds.length === 0) return tracked;
+
+  const placeholders = uniqueIds.map(() => "?").join(", ");
+  const rows = sqlite
+    .prepare(`SELECT message_id FROM message_reactions WHERE message_id IN (${placeholders})`)
+    .all(...uniqueIds);
+  for (const row of rows) {
+    tracked.add(row.message_id);
+  }
+  return tracked;
+}
+
+/**
+ * Read top reacted human messages for the target year directly from the live
+ * `message_reactions` table (FUR-359), LEFT JOINed with `chat_messages` for
+ * optional snippet/author metadata. Returns an empty array when the table has
+ * no tracked data for the year (or does not exist in legacy fixtures).
+ */
+function queryTopTrackedReactions(db, { year, limit = 5 } = {}) {
+  const cap = Math.floor(Number(limit));
+  if (!Number.isFinite(cap) || cap <= 0) return [];
+  const sqlite = rawSqlite(db);
+  if (!sqlite || typeof sqlite.prepare !== "function") return [];
+  if (!hasTable(sqlite, "message_reactions")) return [];
+
+  const { startMs, endMs } = yearBoundsUtc(year);
+  const rows = sqlite
+    .prepare(
+      `SELECT mr.message_id AS id,
+              mr.guild_id,
+              mr.channel_id,
+              mr.author_id,
+              mr.created_at,
+              mr.total_count,
+              mr.emoji_counts,
+              cm.author_name,
+              cm.content
+       FROM message_reactions mr
+       LEFT JOIN chat_messages cm ON cm.id = mr.message_id
+       WHERE mr.created_at >= ? AND mr.created_at < ?
+         AND mr.is_bot = 0
+         AND mr.total_count > 0
+       ORDER BY mr.total_count DESC, mr.created_at DESC, mr.message_id ASC
+       LIMIT ?`
+    )
+    .all(startMs, endMs, cap);
+
+  return rows.map((row) => ({
+    id: row.id,
+    guild_id: row.guild_id,
+    channel_id: row.channel_id,
+    author_id: row.author_id,
+    author_name: row.author_name || null,
+    content: String(row.content || "").trim(),
+    created_at: Number(row.created_at || 0),
+    totalReactions: Number(row.total_count || 0),
+    topEmojis: topEmojisFromCounts(row.emoji_counts, 3),
+  }));
 }
 
 function analyzeWordsAndCatchphrases(
@@ -1184,11 +1310,15 @@ export {
   formatHourUtc,
   formatMonthLabel,
   fuzzyPhraseKey,
+  getReactionTrackingStartedAt,
   isStopword,
+  isYearFullyTrackedForReactions,
   listCuratedPhrases,
   normalizePhrase,
   phrasesFuzzyMatch,
   queryReactionCandidates,
+  queryTopTrackedReactions,
+  queryTrackedReactionIds,
   queryYearMessages,
   queryYearStats,
   removeCuratedPhrase,

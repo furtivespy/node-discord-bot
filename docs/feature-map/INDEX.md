@@ -371,7 +371,7 @@ Admin: preview, post, or configure Bender Wrapped year-end recaps
 - Source: `slashcommands/util/wrapped.js`
 - Category: admin
 - Permission: Administrator, guild-only
-- Tests: `test/wrappedCommand.test.js`
+- Tests: `test/reactionTracker.test.js`, `test/wrappedCommand.test.js`
 - Subcommands: `preview`, `post`, `phrase add`, `phrase remove`, `phrase list`
 
 ## /xkcd
