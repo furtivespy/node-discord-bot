@@ -1,5 +1,5 @@
 import Command from '../../base/Command.js';
-import { createChatExchangeTracker } from '../../modules/chatExchangeTracker.js';
+import { createChatExchangeTracker, isThreadChannel } from '../../modules/chatExchangeTracker.js';
 import { splitForDiscord } from '../../modules/splitForDiscord.js';
 class Chatbot extends Command {
     constructor(client){
@@ -70,9 +70,14 @@ class Chatbot extends Command {
                             snapshot,
                             this.client
                         )
+                        const fallbackChannel = resolveFallbackChannel(
+                            message,
+                            exchange,
+                            this.client
+                        )
                         const sentIds = await deliverReply({
                             targetChannel,
-                            fallbackChannel: message.channel,
+                            fallbackChannel,
                             outbound,
                             imageResponse,
                             exchange,
@@ -94,6 +99,25 @@ class Chatbot extends Command {
     }
 }
 
+const ARCHIVED_OR_DELETED_THREAD_CODES = new Set([10003, 50083])
+const PERMANENT_THREAD_ERROR_CODES = new Set([10003, 50001, 50013, 50024, 50083, 160004])
+
+function isPermanentThreadSendError(err) {
+    return err?.code != null && PERMANENT_THREAD_ERROR_CODES.has(Number(err.code))
+}
+
+function resolveFallbackChannel(message, exchange, client) {
+    if (!isThreadChannel(message?.channel)) {
+        return message?.channel || null
+    }
+    return (
+        exchange?.parentChannel ||
+        message?.channel?.parent ||
+        (exchange?.channelId ? client?.channels?.cache?.get?.(exchange.channelId) : null) ||
+        null
+    )
+}
+
 async function deliverReply({
     targetChannel,
     fallbackChannel,
@@ -105,14 +129,17 @@ async function deliverReply({
 }) {
     const sentIds = []
     let activeChannel = targetChannel
-    let imageSent = false
+    let sentToTarget = 0
 
-    const handleThreadSendError = (err) => {
+    const canFallback = () =>
+        Boolean(fallbackChannel && activeChannel !== fallbackChannel)
+
+    const handlePermanentThreadError = (err) => {
         logger?.log?.(
             `Failed to send chat reply in thread ${activeChannel?.id}: ${err?.message || err}; falling back to channel reply`,
             'warn'
         )
-        if (err?.code === 10003 || err?.code === 50083) {
+        if (ARCHIVED_OR_DELETED_THREAD_CODES.has(Number(err?.code))) {
             tracker.endByThreadId(activeChannel?.id)
         } else {
             tracker.markThreadFailed(exchange)
@@ -120,35 +147,46 @@ async function deliverReply({
         activeChannel = fallbackChannel
     }
 
-    for (const payload of outbound) {
+    const sendPart = async (payload) => {
         try {
             const sent = await activeChannel.send(payload)
+            if (activeChannel === targetChannel) sentToTarget += 1
             if (sent?.id) sentIds.push(sent.id)
         } catch (err) {
-            if (activeChannel !== fallbackChannel) {
-                handleThreadSendError(err)
-                const sent = await activeChannel.send(payload)
-                if (sent?.id) sentIds.push(sent.id)
-            } else {
+            if (!canFallback()) {
                 throw err
             }
+            if (isPermanentThreadSendError(err)) {
+                handlePermanentThreadError(err)
+                const sent = await activeChannel.send(payload)
+                if (sent?.id) sentIds.push(sent.id)
+                return
+            }
+            if (sentToTarget === 0) {
+                // Transient error before anything was sent to the thread:
+                // deliver the whole reply to the fallback channel without
+                // abandoning the thread for future replies.
+                logger?.log?.(
+                    `Transient error sending chat reply in thread ${activeChannel?.id}: ${err?.message || err}; falling back to channel for this reply`,
+                    'warn'
+                )
+                activeChannel = fallbackChannel
+                const sent = await activeChannel.send(payload)
+                if (sent?.id) sentIds.push(sent.id)
+                return
+            }
+            // Transient error mid-split after earlier chunks already landed in
+            // the thread: do not split a single reply across thread and parent.
+            throw err
         }
     }
 
-    if (imageResponse && !imageSent) {
-        try {
-            const sent = await activeChannel.send({ files: [imageResponse] })
-            imageSent = true
-            if (sent?.id) sentIds.push(sent.id)
-        } catch (err) {
-            if (activeChannel !== fallbackChannel) {
-                handleThreadSendError(err)
-                const sent = await activeChannel.send({ files: [imageResponse] })
-                if (sent?.id) sentIds.push(sent.id)
-            } else {
-                throw err
-            }
-        }
+    for (const payload of outbound) {
+        await sendPart(payload)
+    }
+
+    if (imageResponse) {
+        await sendPart({ files: [imageResponse] })
     }
 
     return sentIds

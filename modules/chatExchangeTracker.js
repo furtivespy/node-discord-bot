@@ -209,7 +209,9 @@ export function createChatExchangeTracker({
     const repliesToExchangeBot = Boolean(
       existing &&
         ((refId && existing.botMessageIds.has(refId)) ||
-          (existing.botMessageIds.size === 0 && repliedUserId === botIdStr))
+          (existing.replyCount > 0 &&
+            existing.botMessageIds.size === 0 &&
+            repliedUserId === botIdStr))
     );
 
     if (existing && (mentionsBot || repliesToExchangeBot)) {
@@ -269,6 +271,7 @@ export function createChatExchangeTracker({
         key,
         guildId,
         channelId,
+        parentChannel: message.channel,
         userId,
         replyCount: 0,
         inFlight: 0,
@@ -379,10 +382,13 @@ export function createChatExchangeTracker({
 
       if (typeof message.channel?.send === "function") {
         try {
-          await message.channel.send({
+          const pointerMsg = await message.channel.send({
             content: `Continuing in <#${thread.id}>`,
             allowedMentions: { parse: [] },
           });
+          if (pointerMsg?.id) {
+            exchange.botMessageIds.add(String(pointerMsg.id));
+          }
         } catch (pointerErr) {
           client?.logger?.log?.(
             `Failed to post thread pointer in channel ${message.channel?.id}: ${

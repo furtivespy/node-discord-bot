@@ -607,4 +607,131 @@ describe("chatExchangeTracker + Chatbot", () => {
     // Reply 4 was delivered to fallback channel instead of being dropped
     assert.match(channel.sent[channel.sent.length - 1].payload.content, /4/);
   });
+
+  it("continues the exchange when the user replies to the 'Continuing in <#thread>' pointer without mentioning Bender", async () => {
+    const h = makeHarness();
+    const channel = h.makeChannel("chan-1");
+
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 1" }), [], 0);
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 2" }), [], 0);
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 3" }), [], 0);
+    const thread = h.createdThreads[0];
+    const pointerEntry = channel.sent[channel.sent.length - 1];
+    assert.equal(pointerEntry.payload.content, `Continuing in <#${thread.id}>`);
+
+    // User replies to the pointer message without mentioning Bender
+    await h.bot.run(
+      h.makeMessage({
+        channel,
+        content: "follow up on pointer",
+        mentionsBot: false,
+        referenceMessageId: pointerEntry.id,
+      }),
+      [],
+      0
+    );
+
+    assert.equal(thread.sent.length, 2);
+    assert.match(thread.sent[1].payload.content, /follow up on pointer/);
+    assert.equal(h.errors.length, 0);
+  });
+
+  it("keeps the thread active after a transient send error (429/network) instead of marking it permanently failed", async () => {
+    const h = makeHarness();
+    const channel = h.makeChannel("chan-1");
+
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 1" }), [], 0);
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 2" }), [], 0);
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 3" }), [], 0);
+    const thread = h.createdThreads[0];
+
+    const origSend = thread.send.bind(thread);
+    let failOnce = true;
+    thread.send = async (payload) => {
+      if (failOnce) {
+        failOnce = false;
+        const err = new Error("Rate limited");
+        err.status = 429;
+        throw err;
+      }
+      return origSend(payload);
+    };
+
+    // Reply 4 hits transient 429 -> delivered to fallback channel, warning logged
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 4" }), [], 0);
+    assert.equal(h.warnings.length, 1);
+    assert.equal(h.errors.length, 0);
+    assert.match(channel.sent[channel.sent.length - 1].payload.content, /4/);
+
+    // Reply 5 still goes to the same thread because the error was transient
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 5" }), [], 0);
+    assert.equal(thread.sent.length, 2);
+    assert.match(thread.sent[1].payload.content, /5/);
+  });
+
+  it("does not split a reply across thread and parent on a mid-split transient error", async () => {
+    const h = makeHarness({
+      generateImpl: async (contents) => ({
+        response: `Chunk 1 for ${contents[0].parts[0].text}||SEPARATE||Chunk 2`,
+        imageResponse: null,
+      }),
+    });
+    const channel = h.makeChannel("chan-1");
+
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 1" }), [], 0);
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 2" }), [], 0);
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 3" }), [], 0);
+    const thread = h.createdThreads[0];
+    const channelCountBefore = channel.sent.length;
+
+    const origSend = thread.send.bind(thread);
+    let sends = 0;
+    thread.send = async (payload) => {
+      sends += 1;
+      if (sends === 2) {
+        const err = new Error("Transient 503");
+        err.status = 503;
+        throw err;
+      }
+      return origSend(payload);
+    };
+
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 4" }), [], 0);
+    // Chunk 2 must NOT spill into the parent channel on a transient error
+    assert.equal(channel.sent.length, channelCountBefore);
+    assert.equal(h.errors.length, 1);
+    // And the thread remains attached for later replies
+    assert.equal(h.tracker.getExchange("guild-1", "chan-1", "user-1").thread, thread);
+  });
+
+  it("delivers to the parent channel when sending fails for a message already inside the exchange thread", async () => {
+    const h = makeHarness();
+    const channel = h.makeChannel("chan-1");
+
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 1" }), [], 0);
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 2" }), [], 0);
+    await h.bot.run(h.makeMessage({ channel, content: "<@bot-1> 3" }), [], 0);
+    const thread = h.createdThreads[0];
+
+    // Simulate thread becoming archived right as the user posts inside it
+    thread.send = async () => {
+      const err = new Error("Thread is archived");
+      err.code = 50083;
+      throw err;
+    };
+
+    await h.bot.run(
+      h.makeMessage({
+        channel: thread,
+        content: "message inside archived thread",
+        mentionsBot: false,
+      }),
+      [],
+      0
+    );
+
+    assert.equal(h.warnings.length, 1);
+    assert.equal(h.errors.length, 0);
+    assert.match(channel.sent[channel.sent.length - 1].payload.content, /message inside archived thread/);
+  });
 });

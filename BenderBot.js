@@ -33,6 +33,13 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const enmapDataDir = process.env.IS_ON_FLY ? "/data" : "./data";
 
+function canSendInChannel(channel, me) {
+  const sendPerm = channel?.isThread?.()
+    ? PermissionsBitField.Flags.SendMessagesInThreads
+    : PermissionsBitField.Flags.SendMessages;
+  return Boolean(channel?.permissionsFor?.(me)?.has(sendPerm));
+}
+
 class BenderBot extends Client {
   constructor(options) {
     super(options);
@@ -483,15 +490,7 @@ const init = async () => {
 
     // If message in in a server, see if bot can send to that channel, otherwise bot will ignore the messages
     if (message.guild) {
-      const sendPerm = message.channel.isThread?.()
-        ? PermissionsBitField.Flags.SendMessagesInThreads
-        : PermissionsBitField.Flags.SendMessages;
-      if (
-        !message.channel
-          .permissionsFor(message.guild.members.me)
-          ?.has(sendPerm)
-      )
-        return;
+      if (!canSendInChannel(message.channel, message.guild.members.me)) return;
     }
 
     const settings = client.getSettings(message.guild);
@@ -589,13 +588,7 @@ client.on("messageCreate", async (message) => {
   if (!message.guild) {
     return;
   }
-  const sendPerm = message.channel.isThread?.()
-    ? PermissionsBitField.Flags.SendMessagesInThreads
-    : PermissionsBitField.Flags.SendMessages;
-  if (
-    !message.channel.permissionsFor(message.guild.members.me)?.has(sendPerm)
-  )
-    return;
+  if (!canSendInChannel(message.channel, message.guild.members.me)) return;
   const settings = client.getSettings(message.guild);
   message.settings = settings;
   //Ignore actual commands or command attempts
