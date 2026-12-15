@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import database from "./db/db.js";
 import { createGeminiAI } from "./modules/geminiai.js";
+import { createChatExchangeTracker } from "./modules/chatExchangeTracker.js";
 import { archiveLiveMessage } from "./modules/chatArchive.js";
 import { createChatBackfill } from "./modules/chatBackfill.js";
 import config from "./config.js";
@@ -31,6 +32,13 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const enmapDataDir = process.env.IS_ON_FLY ? "/data" : "./data";
+
+function canSendInChannel(channel, me) {
+  const sendPerm = channel?.isThread?.()
+    ? PermissionsBitField.Flags.SendMessagesInThreads
+    : PermissionsBitField.Flags.SendMessages;
+  return Boolean(channel?.permissionsFor?.(me)?.has(sendPerm));
+}
 
 class BenderBot extends Client {
   constructor(options) {
@@ -89,6 +97,7 @@ class BenderBot extends Client {
 
     // add geminiAI module
     this.geminiAI = createGeminiAI(this)
+    this.chatExchanges = createChatExchangeTracker()
     this.chatBackfill = createChatBackfill(this)
     // Basically just an async shortcut to using a setTimeout. Nothing fancy!
     this.wait = promisify(setTimeout);
@@ -481,12 +490,7 @@ const init = async () => {
 
     // If message in in a server, see if bot can send to that channel, otherwise bot will ignore the messages
     if (message.guild) {
-      if (
-        !message.channel
-          .permissionsFor(message.guild.members.me)
-          .has(PermissionsBitField.Flags.SendMessages)
-      )
-        return;
+      if (!canSendInChannel(message.channel, message.guild.members.me)) return;
     }
 
     const settings = client.getSettings(message.guild);
@@ -584,10 +588,7 @@ client.on("messageCreate", async (message) => {
   if (!message.guild) {
     return;
   }
-  if (
-    !message.channel.permissionsFor(message.guild.members.me).has(PermissionsBitField.Flags.SendMessages)
-  )
-    return;
+  if (!canSendInChannel(message.channel, message.guild.members.me)) return;
   const settings = client.getSettings(message.guild);
   message.settings = settings;
   //Ignore actual commands or command attempts
@@ -723,6 +724,16 @@ client.on("interactionCreate", async (interaction) => {
 });
 
 init();
+
+client.on("threadDelete", (thread) => {
+  client.chatExchanges?.endByThreadId(thread?.id);
+});
+
+client.on("threadUpdate", (_oldThread, newThread) => {
+  if (newThread?.archived || newThread?.locked) {
+    client.chatExchanges?.endByThreadId(newThread.id);
+  }
+});
 
 client
   .on("disconnect", () => client.logger.warn("Bot is disconnecting..."))
