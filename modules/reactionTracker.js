@@ -217,6 +217,9 @@ function resolveNextEmojiCount({ mode, reactionCount, cachedCount, prevCount }) 
       if (cachedCount > reactionCount) {
         return Math.max(cachedCount, prevCount + 1);
       }
+      if (cachedCount === reactionCount) {
+        return reactionCount;
+      }
       if (prevCount > reactionCount) {
         return prevCount + 1;
       }

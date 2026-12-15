@@ -432,6 +432,51 @@ describe("reactionTracker live tracking (FUR-359)", () => {
     }
   });
 
+  it("trusts agreeing gateway and cache counts on add even when lower than stored count", async () => {
+    const { db, guildId, cleanup } = createRealGuildDb();
+    try {
+      const client = createMockClient({ db });
+      const initialMsg = makeMessage({
+        id: "m-offline-drop",
+        guildId,
+        channelId: "c-general",
+        authorId: "u-1",
+        reactionsCache: new Map([["🔥", { count: 10, emoji: { name: "🔥" } }]]),
+      });
+
+      await trackReactionAdd(client, {
+        partial: false,
+        message: initialMsg,
+        emoji: { name: "🔥" },
+        count: 10,
+      });
+      assert.equal(db.getMessageReaction("m-offline-drop").total_count, 10);
+
+      // Reactions were removed while bot was offline; next add arrives with both Discord and cache at 4
+      const updatedMsg = makeMessage({
+        id: "m-offline-drop",
+        guildId,
+        channelId: "c-general",
+        authorId: "u-1",
+        reactionsCache: new Map([["🔥", { count: 4, emoji: { name: "🔥" } }]]),
+      });
+      assert.equal(
+        await trackReactionAdd(client, {
+          partial: false,
+          message: updatedMsg,
+          emoji: { name: "🔥" },
+          count: 4,
+        }),
+        true
+      );
+      const row = db.getMessageReaction("m-offline-drop");
+      assert.equal(row.total_count, 4);
+      assert.deepEqual(parseEmojiCounts(row.emoji_counts), { "🔥": 4 });
+    } finally {
+      cleanup();
+    }
+  });
+
   it("drops a stale slow partial fetch in the gateway handler order after a newer add or delete", async () => {
     const { db, guildId, cleanup } = createRealGuildDb();
     try {
