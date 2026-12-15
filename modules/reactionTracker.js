@@ -12,31 +12,67 @@ import { isChannelArchiveEligible } from "./chatArchive.js";
 const EXPECTED_DISCORD_FETCH_CODES = new Set([403, 404, 10003, 10008, 50001, 50013]);
 const MAX_TRACKED_SEQ_KEYS = 10_000;
 let globalEventSeq = 0;
-const latestSeqByMessage = new Map();
+const latestMessageBarrierSeq = new Map();
+const latestEmojiSeqByMessage = new Map();
+
+function setBoundedMap(map, key, value) {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= MAX_TRACKED_SEQ_KEYS) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, value);
+}
 
 function messageSeqKey(guildId, messageId) {
   return guildId && messageId ? `${guildId}:${messageId}` : null;
 }
 
-function claimMessageEventSeq(guildId, messageId) {
+function canonicalEmojiToken(emoji) {
+  if (!emoji) return null;
+  if (emoji.id) return `id:${emoji.id}`;
+  const name = emoji.name != null ? String(emoji.name).trim() : "";
+  if (!name) return null;
+  return `u:${normalizeUnicodeEmojiKey(name)}`;
+}
+
+function messageEmojiSeqKey(guildId, messageId, emoji) {
+  const base = messageSeqKey(guildId, messageId);
+  const token = canonicalEmojiToken(emoji);
+  return base && token ? `${base}:${token}` : null;
+}
+
+function claimMessageBarrierSeq(guildId, messageId) {
   const key = messageSeqKey(guildId, messageId);
   if (!key) return null;
   globalEventSeq += 1;
-  if (latestSeqByMessage.has(key)) {
-    latestSeqByMessage.delete(key);
-  } else if (latestSeqByMessage.size >= MAX_TRACKED_SEQ_KEYS) {
-    const oldestKey = latestSeqByMessage.keys().next().value;
-    if (oldestKey !== undefined) latestSeqByMessage.delete(oldestKey);
-  }
-  latestSeqByMessage.set(key, globalEventSeq);
+  setBoundedMap(latestMessageBarrierSeq, key, globalEventSeq);
   return globalEventSeq;
 }
 
-function isLatestMessageEventSeq(guildId, messageId, seq) {
+function claimMessageEventSeq(guildId, messageId, emoji = null) {
+  const emojiKey = messageEmojiSeqKey(guildId, messageId, emoji);
+  if (emojiKey) {
+    globalEventSeq += 1;
+    setBoundedMap(latestEmojiSeqByMessage, emojiKey, globalEventSeq);
+    return globalEventSeq;
+  }
+  return claimMessageBarrierSeq(guildId, messageId);
+}
+
+function isLatestMessageEventSeq(guildId, messageId, seq, emoji = null) {
   if (seq == null) return true;
-  const key = messageSeqKey(guildId, messageId);
-  if (!key) return true;
-  return latestSeqByMessage.get(key) === seq;
+  const msgKey = messageSeqKey(guildId, messageId);
+  if (msgKey) {
+    const barrier = latestMessageBarrierSeq.get(msgKey) || 0;
+    if (barrier > seq) return false;
+  }
+  const emojiKey = messageEmojiSeqKey(guildId, messageId, emoji);
+  if (emojiKey) {
+    return latestEmojiSeqByMessage.get(emojiKey) === seq;
+  }
+  return true;
 }
 
 function isExpectedDiscordFetchError(error) {
@@ -224,16 +260,24 @@ function saveMessageReactionRow(
 async function trackReactionAdd(client, reaction, { eventSeq = null } = {}) {
   const initialGuildId = reaction?.message?.guild?.id || reaction?.message?.guildId || null;
   const initialMessageId = reaction?.message?.id || null;
-  const seq = eventSeq ?? claimMessageEventSeq(initialGuildId, initialMessageId);
+  const initialEmoji = reaction?.emoji || reaction?._emoji || null;
+  const seq = eventSeq ?? claimMessageEventSeq(initialGuildId, initialMessageId, initialEmoji);
 
   const message = await resolveReactionMessage(reaction, client?.logger);
   if (!isTrackableReactionMessage(client, message)) return false;
 
-  if (!isLatestMessageEventSeq(initialGuildId || message.guild.id, initialMessageId || message.id, seq)) {
+  const emoji = reaction.emoji || reaction._emoji || initialEmoji;
+  if (
+    !isLatestMessageEventSeq(
+      initialGuildId || message.guild.id,
+      initialMessageId || message.id,
+      seq,
+      emoji
+    )
+  ) {
     return false;
   }
 
-  const emoji = reaction.emoji || reaction._emoji;
   const emojiKey = formatReactionEmoji(emoji);
   if (!emojiKey) return false;
 
@@ -284,15 +328,22 @@ async function trackReactionAdd(client, reaction, { eventSeq = null } = {}) {
 async function trackReactionRemove(client, reaction, { eventSeq = null } = {}) {
   const fallbackGuildId = reaction?.message?.guild?.id || reaction?.message?.guildId || null;
   const fallbackMessageId = reaction?.message?.id || null;
-  const seq = eventSeq ?? claimMessageEventSeq(fallbackGuildId, fallbackMessageId);
-  const emoji = reaction?.emoji || reaction?._emoji;
+  const emoji = reaction?.emoji || reaction?._emoji || null;
+  const seq = eventSeq ?? claimMessageEventSeq(fallbackGuildId, fallbackMessageId, emoji);
 
   const message = await resolveReactionMessage(reaction, client?.logger);
   const guildId = message?.guild?.id || message?.guildId || fallbackGuildId;
   const messageId = message?.id || fallbackMessageId;
   if (!guildId || !messageId) return false;
 
-  if (!isLatestMessageEventSeq(fallbackGuildId || guildId, fallbackMessageId || messageId, seq)) {
+  if (
+    !isLatestMessageEventSeq(
+      fallbackGuildId || guildId,
+      fallbackMessageId || messageId,
+      seq,
+      emoji
+    )
+  ) {
     return false;
   }
 
@@ -368,7 +419,9 @@ function trackReactionRemoveEmoji(client, reaction) {
   const emoji = reaction?.emoji || reaction?._emoji;
   if (!guildId || !messageId || !emoji) return false;
 
-  claimMessageEventSeq(guildId, messageId);
+  // Scope sequence claim to this emoji only so clearing emoji E beats an
+  // in-flight add/remove of E without invalidating other emojis on the message.
+  claimMessageEventSeq(guildId, messageId, emoji);
   const db = client.getDatabase(guildId);
   const existing = db.getMessageReaction(messageId);
   if (!existing) return false;
@@ -393,7 +446,7 @@ function trackReactionRemoveAll(client, message) {
   const guildId = message?.guild?.id || message?.guildId || null;
   const messageId = message?.id || null;
   if (!guildId || !messageId) return false;
-  claimMessageEventSeq(guildId, messageId);
+  claimMessageBarrierSeq(guildId, messageId);
   return client.getDatabase(guildId).deleteMessageReaction(messageId);
 }
 
@@ -401,7 +454,7 @@ function trackMessageDelete(client, message) {
   const guildId = message?.guild?.id || message?.guildId || null;
   const messageId = message?.id || null;
   if (!guildId || !messageId) return false;
-  claimMessageEventSeq(guildId, messageId);
+  claimMessageBarrierSeq(guildId, messageId);
   return client.getDatabase(guildId).deleteMessageReaction(messageId);
 }
 
@@ -432,7 +485,7 @@ function trackMessageDeleteBulk(client, messages, channel = null) {
 
   if (!guildId || ids.length === 0) return 0;
   for (const id of ids) {
-    claimMessageEventSeq(guildId, id);
+    claimMessageBarrierSeq(guildId, id);
   }
   return client.getDatabase(guildId).deleteMessageReactions(ids);
 }
@@ -440,7 +493,8 @@ function trackMessageDeleteBulk(client, messages, channel = null) {
 async function handleGatewayReaction(client, reaction, mode) {
   const guildId = reaction?.message?.guild?.id || reaction?.message?.guildId || null;
   const messageId = reaction?.message?.id || null;
-  const eventSeq = claimMessageEventSeq(guildId, messageId);
+  const emoji = reaction?.emoji || reaction?._emoji || null;
+  const eventSeq = claimMessageEventSeq(guildId, messageId, emoji);
 
   if (reaction?.partial && typeof reaction.fetch === "function") {
     try {

@@ -15,11 +15,11 @@ import {
 import { MAX_ROAST_CHARS, generateWrappedTopicsAndRoast } from "./wrappedRoast.js";
 import {
   analyzeWordsAndCatchphrases,
+  getReactionTrackingStartedAt,
   isYearFullyTrackedForReactions,
   listCuratedPhrases,
   queryReactionCandidates,
   queryTopTrackedReactions,
-  queryTrackedReactionIds,
   queryYearMessages,
   queryYearStats,
   sampleMessagesByMonth,
@@ -388,15 +388,13 @@ async function generateGuildWrapped({
       delayMs,
     });
   } else {
-    const candidates = queryReactionCandidates(db, {
+    const trackingStartedAt = getReactionTrackingStartedAt(db);
+    const untrackedCandidates = queryReactionCandidates(db, {
       year: resolvedYear,
       maxCandidates: maxReactionFetches || 40,
+      beforeMs: trackingStartedAt,
+      excludeTracked: true,
     });
-    const trackedIds = queryTrackedReactionIds(
-      db,
-      candidates.map((c) => c.id)
-    );
-    const untrackedCandidates = candidates.filter((c) => !trackedIds.has(c.id));
 
     const fallbackResult =
       untrackedCandidates.length > 0

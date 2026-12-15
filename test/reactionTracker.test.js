@@ -513,6 +513,85 @@ describe("reactionTracker live tracking (FUR-359)", () => {
     }
   });
 
+  it("scopes removeEmoji sequence invalidation to the cleared emoji only", async () => {
+    const { db, guildId, cleanup } = createRealGuildDb();
+    try {
+      const client = createMockClient({ db });
+      const fetchedMsg = makeMessage({
+        id: "m-emoji-race",
+        guildId,
+        channelId: "c-general",
+        authorId: "u-1",
+      });
+
+      // 1. No-op removeEmoji for a DIFFERENT emoji (👍) must NOT drop a slow add of 🔥
+      let releaseFireAdd;
+      const fireGate = new Promise((resolve) => {
+        releaseFireAdd = resolve;
+      });
+      const slowFirePartial = {
+        partial: true,
+        emoji: { name: "🔥" },
+        count: null,
+        message: { id: "m-emoji-race", guildId, partial: true, async fetch() { return fetchedMsg; } },
+        async fetch() {
+          await fireGate;
+          this.partial = false;
+          this.count = 3;
+          this.message = fetchedMsg;
+          return this;
+        },
+      };
+
+      const firePromise = handleGatewayReaction(client, slowFirePartial, "add");
+      assert.equal(
+        trackReactionRemoveEmoji(client, {
+          message: { id: "m-emoji-race", guildId },
+          emoji: { name: "👍" },
+        }),
+        false
+      );
+      releaseFireAdd();
+      await firePromise;
+      assert.equal(db.getMessageReaction("m-emoji-race")?.total_count, 3);
+
+      // 2. Clearing the SAME emoji (🔥) while a slow add of 🔥 is in flight MUST beat the slow add
+      let releaseClearedFire;
+      const clearedGate = new Promise((resolve) => {
+        releaseClearedFire = resolve;
+      });
+      const slowClearedFirePartial = {
+        partial: true,
+        emoji: { name: "🔥" },
+        count: null,
+        message: { id: "m-emoji-race", guildId, partial: true, async fetch() { return fetchedMsg; } },
+        async fetch() {
+          await clearedGate;
+          this.partial = false;
+          this.count = 4;
+          this.message = fetchedMsg;
+          return this;
+        },
+      };
+
+      const clearedPromise = handleGatewayReaction(client, slowClearedFirePartial, "add");
+      assert.equal(
+        trackReactionRemoveEmoji(client, {
+          message: { id: "m-emoji-race", guildId },
+          emoji: { name: "🔥" },
+        }),
+        true
+      );
+      assert.equal(db.getMessageReaction("m-emoji-race"), null);
+
+      releaseClearedFire();
+      await clearedPromise;
+      assert.equal(db.getMessageReaction("m-emoji-race"), null);
+    } finally {
+      cleanup();
+    }
+  });
+
   it("enforces archive privacy rules and stores no message content", async () => {
     const { db, guildId, cleanup } = createRealGuildDb();
     try {
@@ -804,6 +883,96 @@ describe("Wrapped reading from message_reactions (FUR-359)", () => {
       assert.equal(result.reactions.items[0].totalReactions, 15);
       assert.equal(result.reactions.items[1].id, "m-dec-tracked");
       assert.equal(result.reactions.items[1].totalReactions, 5);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("applies the partial-year fallback cap only after filtering to pre-tracking untracked messages", async () => {
+    const { db, guildId, cleanup } = createRealGuildDb();
+    try {
+      const client = createMockClient({ db });
+      db.setReactionTrackingStartedAt(Date.UTC(2026, 11, 1, 0, 0, 0));
+
+      // Two pre-tracking untracked messages + one pre-tracking tracked message + one post-tracking message
+      db.insertChatMessage({
+        id: "m-jan-untracked",
+        channel_id: "c-general",
+        author_id: "u-1",
+        author_name: "Shane",
+        content: "January pre-tracking message that must keep its fallback slot",
+        created_at: Date.UTC(2026, 0, 10, 20, 0, 0),
+        is_bot: 0,
+      });
+      db.insertChatMessage({
+        id: "m-feb-untracked",
+        channel_id: "c-general",
+        author_id: "u-1",
+        author_name: "Shane",
+        content: "February pre-tracking message that must also keep its fallback slot",
+        created_at: Date.UTC(2026, 1, 10, 20, 0, 0),
+        is_bot: 0,
+      });
+      db.insertChatMessage({
+        id: "m-mar-already-tracked",
+        channel_id: "c-general",
+        author_id: "u-2",
+        author_name: "Will",
+        content: "March message already tracked via live reaction after restart",
+        created_at: Date.UTC(2026, 2, 10, 20, 0, 0),
+        is_bot: 0,
+      });
+      db.insertChatMessage({
+        id: "m-dec-post-tracking",
+        channel_id: "c-general",
+        author_id: "u-2",
+        author_name: "Will",
+        content: "December post-tracking message should not consume pre-tracking fallback budget",
+        created_at: Date.UTC(2026, 11, 10, 20, 0, 0),
+        is_bot: 0,
+      });
+      // Starboard post on the post-tracking and already-tracked messages to ensure they don't steal slots
+      db.starboardAdd({ message: "m-dec-post-tracking", starMessage: "s-1", startype: "⭐" });
+      db.starboardAdd({ message: "m-mar-already-tracked", starMessage: "s-2", startype: "⭐" });
+
+      await trackReactionAdd(client, {
+        partial: false,
+        message: makeMessage({
+          id: "m-mar-already-tracked",
+          guildId,
+          channelId: "c-general",
+          authorId: "u-2",
+          createdTimestamp: Date.UTC(2026, 2, 10, 20, 0, 0),
+        }),
+        emoji: { name: "🔥" },
+        count: 3,
+      });
+
+      const fetchedIds = [];
+      await generateGuildWrapped({
+        client,
+        guild: {
+          id: guildId,
+          name: "Cap Test Server",
+          channels: { cache: new Map() },
+          members: { cache: new Map() },
+        },
+        year: 2026,
+        isPreview: true,
+        delayMs: 0,
+        maxReactionFetches: 2,
+        reactionFetcher: async ({ candidates }) => {
+          fetchedIds.push(...candidates.map((c) => c.id));
+          return { items: [], fetchedCount: candidates.length, candidateCount: candidates.length };
+        },
+        roastGenerator: async () => ({ topics: [], roast: "Cap preserved." }),
+      });
+
+      assert.deepEqual(
+        fetchedIds.sort(),
+        ["m-feb-untracked", "m-jan-untracked"],
+        "expected both pre-tracking untracked messages to receive fallback slots without losing slots to tracked/post-tracking posts"
+      );
     } finally {
       cleanup();
     }
