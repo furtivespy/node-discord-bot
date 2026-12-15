@@ -1,4 +1,5 @@
 import Command from '../../base/Command.js';
+import { shouldUseAiReply } from '../../modules/chatPersonalityConfig.js';
 import { splitForDiscord } from '../../modules/splitForDiscord.js';
 class Chatbot extends Command {
     constructor(client){
@@ -35,10 +36,11 @@ class Chatbot extends Command {
                 }
                 var responseChance = parseInt(message.settings.randRspPct)
                 var respond = Math.floor(Math.random() * 100)
-                if(respond < responseChance || message.mentions.users.has(this.client.user.id)){             
+                const isMention = message.mentions.users.has(this.client.user.id)
+                if(respond < responseChance || isMention){
                     var words = db.makeSentence(message.settings.markovLevel)
 
-                    if (message.mentions.users.has(this.client.user.id)) {
+                    if (shouldUseAiReply({ isMention, settings: message.settings })) {
                         console.log("responding...")
                         const { contents, snapshot } = await this.client.geminiAI.buildContext(message, words)
                         const {response, imageResponse} = await this.client.geminiAI.generateContent(contents, snapshot)

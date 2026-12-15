@@ -65,10 +65,10 @@ Random Chuck Norris fact, optionally targeting a mentioned user.
 
 ## /config
 
-Administrator server settings (`list`, `botprefix`, `randomresponsepercent`, `markovlevel`, `enablecommand`, `disablecommand`, `skipchannel`, `unskipchannel`, `overview`).
+Administrator server settings (`list`, `botprefix`, `randomresponsepercent`, `markovlevel`, `enablecommand`, `disablecommand`, `skipchannel`, `unskipchannel`, `unpromptedstyle`, `tonepreset`, `aichat`, `resetchat`, `overview`).
 
 - Seed: `client.settings`, `client.exclusions`, `client.skipChannels`, and `client.config.botOwnerId` (for `/config overview`).
-- Reach: `test/guildConfigOverview.test.js` covers `/config overview` redaction and formatting. `ctx.run("config", { subcommand: "list", isAdmin: true })` exercises option listing offline; Discord Administrator visibility requires a real guild (or `QA_UNLOCK_ADMIN_COMMANDS=1` on a local test bot).
+- Reach: `test/guildConfigOverview.test.js` covers `/config overview` redaction and formatting, and `test/chatPersonalityConfig.test.js` covers the opt-in chat knobs (`unpromptedstyle`, `tonepreset`, `aichat`, `resetchat`). `ctx.run("config", { subcommand: "list", isAdmin: true })` exercises option listing offline; Discord Administrator visibility requires a real guild (or `QA_UNLOCK_ADMIN_COMMANDS=1` on a local test bot).
 
 ## /context
 

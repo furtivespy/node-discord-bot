@@ -85,8 +85,8 @@ Adjust bot settings for this server
 - Source: `slashcommands/util/config.js`
 - Category: admin
 - Permission: Administrator
-- Tests: `test/guildConfigOverview.test.js`, `test/qaUnlock.test.js`
-- Subcommands: `list`, `botprefix`, `randomresponsepercent`, `markovlevel`, `enablecommand`, `disablecommand`, `skipchannel`, `unskipchannel`, `overview`
+- Tests: `test/chatPersonalityConfig.test.js`, `test/guildConfigOverview.test.js`, `test/qaUnlock.test.js`
+- Subcommands: `list`, `botprefix`, `randomresponsepercent`, `markovlevel`, `enablecommand`, `disablecommand`, `skipchannel`, `unskipchannel`, `unpromptedstyle`, `tonepreset`, `aichat`, `resetchat`, `overview`
 
 ## /context
 
@@ -280,7 +280,7 @@ Manage the bot's AI personality.
 - Source: `slashcommands/util/setpersonality.js`
 - Category: chat
 - Permission: User
-- Tests: `test/guildConfigOverview.test.js`, `test/personalityRoleFrame.test.js`
+- Tests: `test/chatPersonalityConfig.test.js`, `test/guildConfigOverview.test.js`, `test/personalityRoleFrame.test.js`
 - Subcommands: `set`, `view`, `reset`
 
 ## /settings

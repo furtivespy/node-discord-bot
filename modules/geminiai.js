@@ -20,6 +20,7 @@ import formattingInstructions from "./prompt_components/formatting_instructions.
 import capabilitiesTemplate from "./prompt_components/capabilities.js";
 import { extractImageCallout } from "./imageCallout.js";
 import { createContextPackService, persistGuildPackStatus, scrubErrorMessage } from "./contextPacks.js";
+import { getTonePresetPrompt, resolveTonePreset } from "./chatPersonalityConfig.js";
 import { recordImageGenResult } from "./guildHealth.js";
 
 const GEMINI_CHAT_MODEL = "gemini-3.8-flash";
@@ -310,6 +311,7 @@ class GeminiAI {
         settings: Object.freeze({
           prefix: settings.prefix,
           ai_selected_personality: settings.ai_selected_personality || "bender",
+          ai_tone_preset: resolveTonePreset(settings),
           context_packs: Object.freeze(contextPacks),
         }),
       });
@@ -465,6 +467,7 @@ class GeminiAI {
 
       const selectedPersonalityKey = snapshot.settings?.ai_selected_personality || "bender";
       const personality = getPersonalityPrompt(selectedPersonalityKey, snapshot.guildName || "Default Guild");
+      const tonePresetPrompt = getTonePresetPrompt(snapshot.settings);
       const identity = identityTemplate(botname, clientId, snapshot.peopleRoster);
       const chatInstructions = chatInstructionsTemplate(tools);
       const capabilities = capabilitiesTemplate(tools);
@@ -473,6 +476,7 @@ class GeminiAI {
       const instructions = [
         roleFrame,
         personality,
+        tonePresetPrompt,
         identity,
         chatInstructions,
         capabilities,
