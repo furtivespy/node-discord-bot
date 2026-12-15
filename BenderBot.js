@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import database from "./db/db.js";
 import { createGeminiAI } from "./modules/geminiai.js";
+import { createChatExchangeTracker } from "./modules/chatExchangeTracker.js";
 import { archiveLiveMessage } from "./modules/chatArchive.js";
 import { createChatBackfill } from "./modules/chatBackfill.js";
 import config from "./config.js";
@@ -89,6 +90,7 @@ class BenderBot extends Client {
 
     // add geminiAI module
     this.geminiAI = createGeminiAI(this)
+    this.chatExchanges = createChatExchangeTracker()
     this.chatBackfill = createChatBackfill(this)
     // Basically just an async shortcut to using a setTimeout. Nothing fancy!
     this.wait = promisify(setTimeout);
@@ -481,10 +483,13 @@ const init = async () => {
 
     // If message in in a server, see if bot can send to that channel, otherwise bot will ignore the messages
     if (message.guild) {
+      const sendPerm = message.channel.isThread?.()
+        ? PermissionsBitField.Flags.SendMessagesInThreads
+        : PermissionsBitField.Flags.SendMessages;
       if (
         !message.channel
           .permissionsFor(message.guild.members.me)
-          .has(PermissionsBitField.Flags.SendMessages)
+          ?.has(sendPerm)
       )
         return;
     }
@@ -584,8 +589,11 @@ client.on("messageCreate", async (message) => {
   if (!message.guild) {
     return;
   }
+  const sendPerm = message.channel.isThread?.()
+    ? PermissionsBitField.Flags.SendMessagesInThreads
+    : PermissionsBitField.Flags.SendMessages;
   if (
-    !message.channel.permissionsFor(message.guild.members.me).has(PermissionsBitField.Flags.SendMessages)
+    !message.channel.permissionsFor(message.guild.members.me)?.has(sendPerm)
   )
     return;
   const settings = client.getSettings(message.guild);
@@ -723,6 +731,16 @@ client.on("interactionCreate", async (interaction) => {
 });
 
 init();
+
+client.on("threadDelete", (thread) => {
+  client.chatExchanges?.endByThreadId(thread?.id);
+});
+
+client.on("threadUpdate", (_oldThread, newThread) => {
+  if (newThread?.archived || newThread?.locked) {
+    client.chatExchanges?.endByThreadId(newThread.id);
+  }
+});
 
 client
   .on("disconnect", () => client.logger.warn("Bot is disconnecting..."))
