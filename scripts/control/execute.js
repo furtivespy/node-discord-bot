@@ -62,23 +62,104 @@ function summarizePayload(kind, payload, { defaultEphemeral = false } = {}) {
   };
 }
 
+const UNSAFE_PATH_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function parsePath(propPath) {
+  if (propPath === undefined || propPath === null) return null;
+  const raw = Array.isArray(propPath) ? propPath.map(String) : String(propPath).split(".");
+  const parts = raw.filter((segment) => segment.length > 0);
+  if (parts.length === 0) return null;
+  for (const part of parts) {
+    if (UNSAFE_PATH_KEYS.has(part)) {
+      throw new Error(`Unsafe Enmap path segment: "${part}"`);
+    }
+  }
+  return parts;
+}
+
 function createMapStore(initial = {}) {
   const map = new Map(Object.entries(initial));
-  return {
-    has: (k) => map.has(k),
-    get: (k) => map.get(k),
-    set: (k, v) => {
-      map.set(k, v);
-      return map;
+  const store = {
+    has: (k, propPath) => {
+      const parts = parsePath(propPath);
+      if (!parts) return map.has(k);
+      if (!map.has(k)) return false;
+      let cursor = map.get(k);
+      for (const part of parts) {
+        if (!cursor || typeof cursor !== "object" || !Object.prototype.hasOwnProperty.call(cursor, part)) {
+          return false;
+        }
+        cursor = cursor[part];
+      }
+      return true;
     },
-    delete: (k) => map.delete(k),
-    ensure: (k, def) => {
-      if (!map.has(k)) map.set(k, structuredClone(def));
-      return map.get(k);
+    get: (k, propPath) => {
+      const parts = parsePath(propPath);
+      if (!parts) return map.get(k);
+      let cursor = map.get(k);
+      for (const part of parts) {
+        if (!cursor || typeof cursor !== "object" || !Object.prototype.hasOwnProperty.call(cursor, part)) {
+          return undefined;
+        }
+        cursor = cursor[part];
+      }
+      return cursor;
+    },
+    set: (k, v, propPath) => {
+      const parts = parsePath(propPath);
+      if (!parts) {
+        map.set(k, v);
+        return store;
+      }
+      const existing = map.get(k);
+      const root = existing && typeof existing === "object" && !Array.isArray(existing) ? existing : {};
+      let cursor = root;
+      for (let i = 0; i < parts.length - 1; i++) {
+        const part = parts[i];
+        const next = Object.prototype.hasOwnProperty.call(cursor, part) ? cursor[part] : undefined;
+        if (!next || typeof next !== "object" || Array.isArray(next)) {
+          cursor[part] = {};
+        }
+        cursor = cursor[part];
+      }
+      cursor[parts[parts.length - 1]] = v;
+      map.set(k, root);
+      return store;
+    },
+    delete: (k, propPath) => {
+      const parts = parsePath(propPath);
+      if (!parts) return map.delete(k);
+      if (!map.has(k)) return false;
+      let cursor = map.get(k);
+      for (let i = 0; i < parts.length - 1; i++) {
+        const part = parts[i];
+        if (!cursor || typeof cursor !== "object" || !Object.prototype.hasOwnProperty.call(cursor, part)) {
+          return false;
+        }
+        cursor = cursor[part];
+      }
+      const last = parts[parts.length - 1];
+      if (!cursor || typeof cursor !== "object" || !Object.prototype.hasOwnProperty.call(cursor, last)) {
+        return false;
+      }
+      delete cursor[last];
+      return true;
+    },
+    ensure: (k, def, propPath) => {
+      const parts = parsePath(propPath);
+      if (!parts) {
+        if (!map.has(k)) map.set(k, structuredClone(def));
+        return map.get(k);
+      }
+      if (!store.has(k, parts)) {
+        store.set(k, structuredClone(def), parts);
+      }
+      return store.get(k, parts);
     },
     entries: () => map.entries(),
     keys: () => map.keys(),
   };
+  return store;
 }
 
 function createFakeInteraction(options = {}) {
@@ -245,9 +326,10 @@ async function runFixtureFile(filePath) {
           warn: recordLog("warn"),
         },
         getSettings(guild) {
-          const base = settings.get("default") || {};
+          const store = this.settings || settings;
+          const base = store.get("default") || {};
           if (!guild) return base;
-          return { ...base, ...(settings.get(guild.id) || {}) };
+          return { ...base, ...(store.get(guild.id) || {}) };
         },
         getDatabase(guildId) {
           const key = String(guildId);
