@@ -187,15 +187,6 @@ describe("reactionTracker live tracking (FUR-359)", () => {
       assert.equal(db.getMessageReaction("m-1").total_count, 3);
       assert.deepEqual(parseEmojiCounts(db.getMessageReaction("m-1").emoji_counts), { "🔥": 3 });
 
-      // Unicode variation selector mismatch (❤️ vs ❤) updates the same key without double-counting
-      await trackReactionAdd(client, { partial: false, message: m1, emoji: { name: "❤️" }, count: 2 });
-      await trackReactionAdd(client, { partial: false, message: m1, emoji: { name: "❤" }, count: 3 });
-      assert.equal(db.getMessageReaction("m-1").total_count, 6);
-      assert.deepEqual(parseEmojiCounts(db.getMessageReaction("m-1").emoji_counts), {
-        "🔥": 3,
-        "❤": 3,
-      });
-
       // Remove-all clears m-1 even on a partial message stub
       assert.equal(trackReactionRemoveAll(client, { id: "m-1", guildId }), true);
       assert.equal(db.getMessageReaction("m-1"), null);
@@ -274,32 +265,85 @@ describe("reactionTracker live tracking (FUR-359)", () => {
     }
   });
 
+  it("keeps ❤️ (U+2764 U+FE0F) and ❤ (U+2764) as separate keys matching Discord", async () => {
+    const { db, guildId, cleanup } = createRealGuildDb();
+    try {
+      const client = createMockClient({ db });
+      const msg1 = makeMessage({ id: "m-fe0f-1", guildId, channelId: "c-general", authorId: "u-1" });
+
+      // Sequence 1: add ❤️, add ❤, remove ❤
+      await trackReactionAdd(client, { partial: false, message: msg1, emoji: { name: "❤️" }, count: 1 });
+      assert.equal(db.getMessageReaction("m-fe0f-1").total_count, 1);
+      assert.deepEqual(parseEmojiCounts(db.getMessageReaction("m-fe0f-1").emoji_counts), { "❤️": 1 });
+
+      await trackReactionAdd(client, { partial: false, message: msg1, emoji: { name: "❤" }, count: 1 });
+      assert.equal(db.getMessageReaction("m-fe0f-1").total_count, 2);
+      assert.deepEqual(parseEmojiCounts(db.getMessageReaction("m-fe0f-1").emoji_counts), {
+        "❤️": 1,
+        "❤": 1,
+      });
+
+      await trackReactionRemove(client, { partial: false, message: msg1, emoji: { name: "❤" }, count: 0 });
+      assert.equal(db.getMessageReaction("m-fe0f-1").total_count, 1);
+      assert.deepEqual(parseEmojiCounts(db.getMessageReaction("m-fe0f-1").emoji_counts), { "❤️": 1 });
+
+      // Sequence 2 (reverse): add ❤, add ❤️, remove ❤️
+      const msg2 = makeMessage({ id: "m-fe0f-2", guildId, channelId: "c-general", authorId: "u-1" });
+      await trackReactionAdd(client, { partial: false, message: msg2, emoji: { name: "❤" }, count: 1 });
+      assert.equal(db.getMessageReaction("m-fe0f-2").total_count, 1);
+      assert.deepEqual(parseEmojiCounts(db.getMessageReaction("m-fe0f-2").emoji_counts), { "❤": 1 });
+
+      await trackReactionAdd(client, { partial: false, message: msg2, emoji: { name: "❤️" }, count: 1 });
+      assert.equal(db.getMessageReaction("m-fe0f-2").total_count, 2);
+      assert.deepEqual(parseEmojiCounts(db.getMessageReaction("m-fe0f-2").emoji_counts), {
+        "❤": 1,
+        "❤️": 1,
+      });
+
+      await trackReactionRemove(client, { partial: false, message: msg2, emoji: { name: "❤️" }, count: 0 });
+      assert.equal(db.getMessageReaction("m-fe0f-2").total_count, 1);
+      assert.deepEqual(parseEmojiCounts(db.getMessageReaction("m-fe0f-2").emoji_counts), { "❤": 1 });
+
+      // removeEmoji on ❤ clears only ❤ and leaves ❤️ intact
+      await trackReactionAdd(client, { partial: false, message: msg2, emoji: { name: "❤️" }, count: 2 });
+      assert.equal(
+        trackReactionRemoveEmoji(client, { message: { id: "m-fe0f-2", guildId }, emoji: { name: "❤" } }),
+        true
+      );
+      assert.equal(db.getMessageReaction("m-fe0f-2").total_count, 2);
+      assert.deepEqual(parseEmojiCounts(db.getMessageReaction("m-fe0f-2").emoji_counts), { "❤️": 2 });
+    } finally {
+      cleanup();
+    }
+  });
+
   it("does not erase counts when MessageReaction.fetch misses cache.get and resolves with count 0", async () => {
     const { db, guildId, cleanup } = createRealGuildDb();
     try {
       const client = createMockClient({ db });
 
-      // Simulate discord.js MessageReaction.fetch() when message.reactions.cache stores "❤️" (with U+FE0F)
-      // while the gateway partial reaction carries "❤" (without U+FE0F), causing cache.get("❤") to miss
-      // and leave partialReaction.count = 0.
-      const fetchedMessageWithHeart = makeMessage({
+      // Simulate discord.js MessageReaction.fetch() when message.reactions.cache stores custom emoji
+      // under its old cache key while the gateway partial misses cache.get and resolves with count: 0.
+      const fetchedMessageWithCustom = makeMessage({
         id: "m-cache-miss",
         guildId,
         channelId: "c-general",
         authorId: "u-1",
-        reactionsCache: new Map([["❤️", { count: 4, emoji: { name: "❤️" } }]]),
+        reactionsCache: new Map([
+          ["oldkey", { count: 4, emoji: { id: "777", name: "oldname", animated: false } }],
+        ]),
       });
 
       const partialAddCacheMiss = {
         partial: true,
-        emoji: { name: "❤" },
+        emoji: { id: "777", name: "newname", animated: false },
         count: 0,
         message: {
           id: "m-cache-miss",
           guildId,
           partial: true,
           async fetch() {
-            return fetchedMessageWithHeart;
+            return fetchedMessageWithCustom;
           },
         },
         async fetch() {
@@ -317,19 +361,21 @@ describe("reactionTracker live tracking (FUR-359)", () => {
       let row = db.getMessageReaction("m-cache-miss");
       assert.ok(row);
       assert.equal(row.total_count, 4);
-      assert.deepEqual(parseEmojiCounts(row.emoji_counts), { "❤": 4 });
+      assert.deepEqual(parseEmojiCounts(row.emoji_counts), { "<:newname:777>": 4 });
 
-      // On remove with count: 0 due to cache key miss, positive normalized cache count (3) is preserved
+      // On remove with count: 0 due to cache key miss, positive matching custom-emoji cache count (3) is preserved
       const fetchedMessageAfterRemove = makeMessage({
         id: "m-cache-miss",
         guildId,
         channelId: "c-general",
         authorId: "u-1",
-        reactionsCache: new Map([["❤️", { count: 3, emoji: { name: "❤️" } }]]),
+        reactionsCache: new Map([
+          ["oldkey", { count: 3, emoji: { id: "777", name: "oldname", animated: false } }],
+        ]),
       });
       const partialRemoveCacheMiss = {
         partial: true,
-        emoji: { name: "❤" },
+        emoji: { id: "777", name: "newname", animated: false },
         count: 0,
         message: {
           id: "m-cache-miss",
@@ -366,7 +412,7 @@ describe("reactionTracker live tracking (FUR-359)", () => {
         await trackReactionAdd(client, {
           partial: false,
           message: emptyCacheMessage,
-          emoji: { name: "❤" },
+          emoji: { id: "777", name: "newname", animated: false },
           count: 0,
         }),
         true
@@ -378,7 +424,7 @@ describe("reactionTracker live tracking (FUR-359)", () => {
         await trackReactionRemove(client, {
           partial: false,
           message: emptyCacheMessage,
-          emoji: { name: "❤" },
+          emoji: { id: "777", name: "newname", animated: false },
           count: 0,
         }),
         true
@@ -389,43 +435,45 @@ describe("reactionTracker live tracking (FUR-359)", () => {
     }
   });
 
-  it("does not drop stored total to 1 on non-partial U+FE0F cache miss with count 1", async () => {
+  it("does not drop stored total to 1 on non-partial custom-emoji cache miss with stub count 1", async () => {
     const { db, guildId, cleanup } = createRealGuildDb();
     try {
       const client = createMockClient({ db });
-      const cachedTenHearts = makeMessage({
-        id: "m-heart-10",
+      const cachedTenCustom = makeMessage({
+        id: "m-custom-10",
         guildId,
         channelId: "c-general",
         authorId: "u-1",
-        reactionsCache: new Map([["❤️", { count: 10, emoji: { name: "❤️" } }]]),
+        reactionsCache: new Map([
+          ["oldkey", { count: 10, emoji: { id: "888", name: "oldname", animated: false } }],
+        ]),
       });
 
-      // Non-partial add where discord.js missed cache key "❤️" and emitted stub "❤" with count: 1
+      // Non-partial add where cache holds 10 for custom emoji ID 888 and stub arrives with count: 1
       assert.equal(
         await trackReactionAdd(client, {
           partial: false,
-          message: cachedTenHearts,
-          emoji: { name: "❤" },
+          message: cachedTenCustom,
+          emoji: { id: "888", name: "newname", animated: false },
           count: 1,
         }),
         true
       );
-      let row = db.getMessageReaction("m-heart-10");
+      let row = db.getMessageReaction("m-custom-10");
       assert.ok(row);
       assert.ok(row.total_count >= 10, `expected total_count >= 10, got ${row.total_count}`);
 
-      // Another non-partial stub "❤" with count: 1 when DB already has 10 must not fall to 1
+      // Another stub with count: 1 when DB already has 10 must not fall to 1
       assert.equal(
         await trackReactionAdd(client, {
           partial: false,
-          message: cachedTenHearts,
-          emoji: { name: "❤" },
+          message: cachedTenCustom,
+          emoji: { id: "888", name: "newname", animated: false },
           count: 1,
         }),
         true
       );
-      row = db.getMessageReaction("m-heart-10");
+      row = db.getMessageReaction("m-custom-10");
       assert.equal(row.total_count, 11);
     } finally {
       cleanup();

@@ -34,7 +34,7 @@ function canonicalEmojiToken(emoji) {
   if (emoji.id) return `id:${emoji.id}`;
   const name = emoji.name != null ? String(emoji.name).trim() : "";
   if (!name) return null;
-  return `u:${normalizeUnicodeEmojiKey(name)}`;
+  return `u:${name}`;
 }
 
 function messageEmojiSeqKey(guildId, messageId, emoji) {
@@ -89,10 +89,6 @@ function formatReactionEmoji(emoji) {
   return name || null;
 }
 
-function normalizeUnicodeEmojiKey(key) {
-  return String(key || "").replace(/\uFE0F/g, "");
-}
-
 function findMatchingEmojiKey(emojiCounts, emoji) {
   const key = formatReactionEmoji(emoji);
   if (key && Object.hasOwn(emojiCounts, key)) {
@@ -101,12 +97,6 @@ function findMatchingEmojiKey(emojiCounts, emoji) {
   if (emoji?.id) {
     const suffix = `:${emoji.id}>`;
     const match = Object.keys(emojiCounts).find((k) => k.endsWith(suffix));
-    if (match) return match;
-  } else if (key) {
-    const normalized = normalizeUnicodeEmojiKey(key);
-    const match = Object.keys(emojiCounts).find(
-      (k) => !k.startsWith("<") && normalizeUnicodeEmojiKey(k) === normalized
-    );
     if (match) return match;
   }
   return key;
@@ -212,8 +202,8 @@ function resolveNextEmojiCount({ mode, reactionCount, cachedCount, prevCount }) 
   const hasPositiveReaction = Number.isInteger(reactionCount) && reactionCount > 0;
   if (mode === "add") {
     if (hasPositiveReaction) {
-      // Guard against discord.js cache-key misses (e.g. U+FE0F mismatch) that create
-      // a fresh stub reaction with count 1 even though the cache or DB already holds more.
+      // Guard against discord.js cache-key misses that create a fresh stub
+      // reaction with count 1 even though the cache already holds more.
       if (cachedCount > reactionCount) {
         return Math.max(cachedCount, prevCount + 1);
       }
