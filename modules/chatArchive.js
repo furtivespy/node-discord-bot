@@ -32,14 +32,21 @@ function liveMessageText(message) {
   return content || placeholders;
 }
 
+function isChannelArchiveEligible(client, guild, channel) {
+  if (!guild || !channel) return false;
+  if (channel.nsfw || channel.parent?.nsfw) return false;
+  const skipChannels =
+    typeof client?.getSkipChannels === "function" ? client.getSkipChannels(guild) : [];
+  if (skipChannels.includes(channel.id)) return false;
+  if (channel.parentId && skipChannels.includes(channel.parentId)) return false;
+  return true;
+}
+
 function isArchivableMessage(client, message, { channelAlreadyChecked = false } = {}) {
   if (!message.guild || !message.channel) return false;
   if (message.system) return false;
-  if (!channelAlreadyChecked) {
-    if (message.channel.nsfw || message.channel.parent?.nsfw) return false;
-    const skipChannels = client.getSkipChannels(message.guild);
-    if (skipChannels.includes(message.channel.id)) return false;
-    if (message.channel.parentId && skipChannels.includes(message.channel.parentId)) return false;
+  if (!channelAlreadyChecked && !isChannelArchiveEligible(client, message.guild, message.channel)) {
+    return false;
   }
   if (isPrefixCommand(client, message)) return false;
   return true;
@@ -62,4 +69,4 @@ function archiveLiveMessage(client, message) {
   client.getDatabase(message.guild.id).insertChatMessage(toChatMessageRow(message, { includeAttachments: true }));
 }
 
-export { archiveLiveMessage, imagePlaceholders, isArchivableMessage, isImageAttachment, isPrefixCommand, liveMessageText, toChatMessageRow };
+export { archiveLiveMessage, imagePlaceholders, isArchivableMessage, isChannelArchiveEligible, isImageAttachment, isPrefixCommand, liveMessageText, toChatMessageRow };

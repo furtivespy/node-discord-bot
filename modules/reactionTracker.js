@@ -7,6 +7,8 @@
  * and `skipChannels`) and stores IDs and counts only — never message content.
  */
 
+import { isChannelArchiveEligible } from "./chatArchive.js";
+
 const EXPECTED_DISCORD_FETCH_CODES = new Set([403, 404, 10003, 10008, 50001, 50013]);
 
 function isExpectedDiscordFetchError(error) {
@@ -90,12 +92,7 @@ function sumCounts(emojiCounts) {
 function isTrackableReactionMessage(client, message) {
   if (!message?.id || !message?.guild?.id || !message?.channel?.id) return false;
   if (message.system) return false;
-  if (message.channel.nsfw || message.channel.parent?.nsfw) return false;
-  const skipChannels =
-    typeof client?.getSkipChannels === "function" ? client.getSkipChannels(message.guild) : [];
-  if (skipChannels.includes(message.channel.id)) return false;
-  if (message.channel.parentId && skipChannels.includes(message.channel.parentId)) return false;
-  return true;
+  return isChannelArchiveEligible(client, message.guild, message.channel);
 }
 
 async function resolveReactionMessage(reaction, logger = null) {
@@ -136,6 +133,15 @@ function seedEmojiCountsFromMessage(message) {
     if (key) counts[key] = count;
   }
   return counts;
+}
+
+function lookupCachedReactionCount(message, emoji) {
+  const cachedCounts = seedEmojiCountsFromMessage(message);
+  const matchedKey = findMatchingEmojiKey(cachedCounts, emoji);
+  if (matchedKey && Object.hasOwn(cachedCounts, matchedKey)) {
+    return cachedCounts[matchedKey];
+  }
+  return 0;
 }
 
 function saveMessageReactionRow(
@@ -181,13 +187,14 @@ async function trackReactionAdd(client, reaction) {
     delete emojiCounts[matchedKey];
   }
 
-  const nextCount =
-    Number.isInteger(reaction.count) && reaction.count >= 0 ? reaction.count : prevCount + 1;
-  if (nextCount > 0) {
-    emojiCounts[emojiKey] = nextCount;
+  let nextCount;
+  if (Number.isInteger(reaction.count) && reaction.count > 0) {
+    nextCount = reaction.count;
   } else {
-    delete emojiCounts[emojiKey];
+    const cachedCount = lookupCachedReactionCount(message, emoji);
+    nextCount = cachedCount > 0 ? cachedCount : prevCount + 1;
   }
+  emojiCounts[emojiKey] = nextCount;
 
   if (sumCounts(emojiCounts) <= 0) {
     db.deleteMessageReaction(message.id);
@@ -232,10 +239,17 @@ async function trackReactionRemove(client, reaction) {
     const emojiCounts = seedEmojiCountsFromMessage(message);
     if (emojiKey) {
       const matchedKey = findMatchingEmojiKey(emojiCounts, emoji);
-      if (Number.isInteger(reaction.count) && reaction.count >= 0) {
+      if (Number.isInteger(reaction.count) && reaction.count > 0) {
         if (matchedKey && matchedKey !== emojiKey) delete emojiCounts[matchedKey];
-        if (reaction.count > 0) emojiCounts[emojiKey] = reaction.count;
-        else delete emojiCounts[emojiKey];
+        emojiCounts[emojiKey] = reaction.count;
+      } else if (reaction.count === 0) {
+        const cachedCount = lookupCachedReactionCount(message, emoji);
+        if (cachedCount > 0) {
+          if (matchedKey && matchedKey !== emojiKey) delete emojiCounts[matchedKey];
+          emojiCounts[emojiKey] = cachedCount;
+        } else if (matchedKey) {
+          delete emojiCounts[matchedKey];
+        }
       }
     }
     if (sumCounts(emojiCounts) <= 0) return false;
@@ -256,10 +270,15 @@ async function trackReactionRemove(client, reaction) {
   const matchedKey = findMatchingEmojiKey(emojiCounts, emoji);
   if (matchedKey) {
     const prevCount = emojiCounts[matchedKey] || 0;
-    const nextCount =
-      Number.isInteger(reaction.count) && reaction.count >= 0
-        ? reaction.count
-        : Math.max(0, prevCount - 1);
+    let nextCount;
+    if (Number.isInteger(reaction.count) && reaction.count > 0) {
+      nextCount = reaction.count;
+    } else if (reaction.count === 0) {
+      const cachedCount = lookupCachedReactionCount(message, emoji);
+      nextCount = cachedCount > 0 ? cachedCount : 0;
+    } else {
+      nextCount = Math.max(0, prevCount - 1);
+    }
     if (nextCount <= 0) {
       delete emojiCounts[matchedKey];
     } else {

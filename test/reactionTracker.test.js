@@ -273,6 +273,121 @@ describe("reactionTracker live tracking (FUR-359)", () => {
     }
   });
 
+  it("does not erase counts when MessageReaction.fetch misses cache.get and resolves with count 0", async () => {
+    const { db, guildId, cleanup } = createRealGuildDb();
+    try {
+      const client = createMockClient({ db });
+
+      // Simulate discord.js MessageReaction.fetch() when message.reactions.cache stores "❤️" (with U+FE0F)
+      // while the gateway partial reaction carries "❤" (without U+FE0F), causing cache.get("❤") to miss
+      // and leave partialReaction.count = 0.
+      const fetchedMessageWithHeart = makeMessage({
+        id: "m-cache-miss",
+        guildId,
+        channelId: "c-general",
+        authorId: "u-1",
+        reactionsCache: new Map([["❤️", { count: 4, emoji: { name: "❤️" } }]]),
+      });
+
+      const partialAddCacheMiss = {
+        partial: true,
+        emoji: { name: "❤" },
+        count: 0,
+        message: {
+          id: "m-cache-miss",
+          guildId,
+          partial: true,
+          async fetch() {
+            return fetchedMessageWithHeart;
+          },
+        },
+        async fetch() {
+          const msg = await this.message.fetch();
+          this.message = msg;
+          this.partial = false;
+          // Mimics discord.js: msg.reactions.cache.get(this.emoji.id ?? this.emoji.name) ?? this
+          const hit = msg.reactions.cache.get(this.emoji.id ?? this.emoji.name);
+          this.count = hit ? hit.count : 0;
+          return hit ?? this;
+        },
+      };
+
+      assert.equal(await trackReactionAdd(client, partialAddCacheMiss), true);
+      let row = db.getMessageReaction("m-cache-miss");
+      assert.ok(row);
+      assert.equal(row.total_count, 4);
+      assert.deepEqual(parseEmojiCounts(row.emoji_counts), { "❤": 4 });
+
+      // On remove with count: 0 due to cache key miss, positive normalized cache count (3) is preserved
+      const fetchedMessageAfterRemove = makeMessage({
+        id: "m-cache-miss",
+        guildId,
+        channelId: "c-general",
+        authorId: "u-1",
+        reactionsCache: new Map([["❤️", { count: 3, emoji: { name: "❤️" } }]]),
+      });
+      const partialRemoveCacheMiss = {
+        partial: true,
+        emoji: { name: "❤" },
+        count: 0,
+        message: {
+          id: "m-cache-miss",
+          guildId,
+          partial: true,
+          async fetch() {
+            return fetchedMessageAfterRemove;
+          },
+        },
+        async fetch() {
+          const msg = await this.message.fetch();
+          this.message = msg;
+          this.partial = false;
+          const hit = msg.reactions.cache.get(this.emoji.id ?? this.emoji.name);
+          this.count = hit ? hit.count : 0;
+          return hit ?? this;
+        },
+      };
+
+      assert.equal(await trackReactionRemove(client, partialRemoveCacheMiss), true);
+      row = db.getMessageReaction("m-cache-miss");
+      assert.ok(row);
+      assert.equal(row.total_count, 3);
+
+      // On add when cache has NO entry at all and count resolves to 0, falls back to prev + 1 (3 -> 4)
+      const emptyCacheMessage = makeMessage({
+        id: "m-cache-miss",
+        guildId,
+        channelId: "c-general",
+        authorId: "u-1",
+        reactionsCache: new Map(),
+      });
+      assert.equal(
+        await trackReactionAdd(client, {
+          partial: false,
+          message: emptyCacheMessage,
+          emoji: { name: "❤" },
+          count: 0,
+        }),
+        true
+      );
+      assert.equal(db.getMessageReaction("m-cache-miss").total_count, 4);
+
+      // On remove when cache has NO positive match and count is 0, emoji is treated as gone
+      assert.equal(
+        await trackReactionRemove(client, {
+          partial: false,
+          message: emptyCacheMessage,
+          emoji: { name: "❤" },
+          count: 0,
+        }),
+        true
+      );
+      assert.equal(db.getMessageReaction("m-cache-miss"), null);
+    } finally {
+      cleanup();
+    }
+  });
+
   it("enforces archive privacy rules and stores no message content", async () => {
     const { db, guildId, cleanup } = createRealGuildDb();
     try {
