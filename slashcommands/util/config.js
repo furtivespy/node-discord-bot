@@ -13,6 +13,15 @@ import {
   formatOverviewJson,
   splitDiscordMessages,
 } from "../../modules/guildConfigOverview.js";
+import {
+  UNPROMPTED_STYLE_CHOICES,
+  TONE_PRESETS,
+  TONE_PRESET_CHOICES,
+  resolveUnpromptedStyle,
+  resolveTonePreset,
+  isAiChatEnabled,
+  resetChatPersonalitySettings,
+} from "../../modules/chatPersonalityConfig.js";
 
 const configsThatMatter = [
   {
@@ -33,6 +42,22 @@ const configsThatMatter = [
   { name: "disableCommand", description: "Disable an older command" },
   { name: "skipChannel", description: "Skip the current channel from being stored in the markov chain db" },
   { name: "unskipChannel", description: "remove the current channel from being skipped from the markov chain db" },
+  {
+    name: "unpromptedStyle",
+    description: "What Bender posts on unprompted random replies (markov default, ai, or mix)",
+  },
+  {
+    name: "tonePreset",
+    description: "Optional tone preset added after the AI personality (unset by default)",
+  },
+  {
+    name: "aiChat",
+    description: "Turn AI chat replies on or off (when off, @mentions get a Markov reply)",
+  },
+  {
+    name: "resetChat",
+    description: "Reset opt-in chat knobs (unpromptedStyle, tonePreset, aiChat) to defaults",
+  },
 ];
 
 const listOfCommands = [
@@ -147,6 +172,46 @@ class Config extends SlashCommand {
       )
       .addSubcommand((option) =>
         option
+          .setName("unpromptedstyle")
+          .setDescription("Get or set what Bender posts on unprompted random replies")
+          .addStringOption((input) =>
+            input
+              .setName("style")
+              .setDescription("Reply style for unprompted random replies (default: markov)")
+              .setRequired(false)
+              .addChoices(...UNPROMPTED_STYLE_CHOICES)
+          )
+      )
+      .addSubcommand((option) =>
+        option
+          .setName("tonepreset")
+          .setDescription("Get or set an optional AI tone preset")
+          .addStringOption((input) =>
+            input
+              .setName("preset")
+              .setDescription("Tone preset to apply after the personality (default: none)")
+              .setRequired(false)
+              .addChoices(...TONE_PRESET_CHOICES)
+          )
+      )
+      .addSubcommand((option) =>
+        option
+          .setName("aichat")
+          .setDescription("Get or set whether AI chat replies are enabled")
+          .addBooleanOption((input) =>
+            input
+              .setName("enabled")
+              .setDescription("True to enable AI chat (default), false to use Markov replies instead")
+              .setRequired(false)
+          )
+      )
+      .addSubcommand((option) =>
+        option
+          .setName("resetchat")
+          .setDescription("Reset opt-in chat knobs (unprompted style, tone preset, AI chat) to defaults")
+      )
+      .addSubcommand((option) =>
+        option
           .setName("overview")
           .setDescription("Bot owner/admin only: key config for every joined server")
           .addStringOption((option) =>
@@ -194,6 +259,18 @@ class Config extends SlashCommand {
           break;
         case "unskipchannel":
           await this.unskipChannel(interaction);
+          break;
+        case "unpromptedstyle":
+          await this.unpromptedStyle(interaction);
+          break;
+        case "tonepreset":
+          await this.tonePreset(interaction);
+          break;
+        case "aichat":
+          await this.aiChat(interaction);
+          break;
+        case "resetchat":
+          await this.resetChat(interaction);
           break;
         case "overview":
           await this.overview(interaction);
@@ -274,6 +351,12 @@ class Config extends SlashCommand {
 
   async list(interaction) {
     const settings = this.client.getSettings(interaction.guild);
+    const overrides = this.client.settings?.get?.(interaction.guild?.id) || {};
+    const hasOverride = (key) =>
+      Object.prototype.hasOwnProperty.call(overrides, key) &&
+      overrides[key] !== undefined &&
+      overrides[key] !== null &&
+      overrides[key] !== "";
     let listMessage = configsThatMatter
       .map((config) => {
         let value = '';
@@ -283,8 +366,17 @@ class Config extends SlashCommand {
           value = ` '[Current: ${settings.randRspPct}%]'`;
         } else if (config.name === 'markovLevel') {
           value = ` '[Current: ${settings.markovLevel}]'`;
+        } else if (config.name === 'unpromptedStyle') {
+          const style = resolveUnpromptedStyle(settings);
+          value = ` '[Current: ${style}${hasOverride("ai_unprompted_style") ? "" : " (default)"}]'`;
+        } else if (config.name === 'tonePreset') {
+          const preset = resolveTonePreset(settings) || "unset";
+          value = ` '[Current: ${preset}${hasOverride("ai_tone_preset") ? "" : " (default)"}]'`;
+        } else if (config.name === 'aiChat') {
+          const state = isAiChatEnabled(settings) ? "on" : "off";
+          value = ` '[Current: ${state}${hasOverride("ai_chat_enabled") ? "" : " (default)"}]'`;
         }
-        return `${config.name}${" ".repeat(22 - config.name.length)}:: ${
+        return `${config.name}${" ".repeat(Math.max(1, 22 - config.name.length))}:: ${
           config.description
         }${value}`;
       })
@@ -405,6 +497,136 @@ class Config extends SlashCommand {
     Pull(skipChannels, interaction.channel.id)
     this.client.setSkipChannels(interaction.guild, skipChannels)
     await interaction.reply({ content: "Channel unskipped", flags: MessageFlags.Ephemeral });
+  }
+
+  hasGuildOverride(guildId, key) {
+    const overrides = this.client.settings?.get?.(guildId) || {};
+    return (
+      Object.prototype.hasOwnProperty.call(overrides, key) &&
+      overrides[key] !== undefined &&
+      overrides[key] !== null &&
+      overrides[key] !== ""
+    );
+  }
+
+  async unpromptedStyle(interaction) {
+    if (!interaction.guild) {
+      await interaction.reply({ content: "This command can only be used in a server.", flags: MessageFlags.Ephemeral });
+      return;
+    }
+    const settings = this.client.getSettings(interaction.guild);
+    const style = interaction.options.getString("style");
+    if (style) {
+      if (!["markov", "ai", "mix"].includes(style)) {
+        await interaction.reply({
+          content: "Unprompted reply style must be `markov`, `ai`, or `mix`.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (!this.client.settings.has(interaction.guild.id)) this.client.settings.set(interaction.guild.id, {});
+      this.client.settings.set(interaction.guild.id, style, "ai_unprompted_style");
+      await interaction.reply({
+        content: `Unprompted reply style set to: \`${style}\``,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const current = resolveUnpromptedStyle(settings);
+    const suffix = this.hasGuildOverride(interaction.guild.id, "ai_unprompted_style") ? "" : " (default)";
+    await interaction.reply({
+      content: `The current unprompted reply style is: \`${current}\`${suffix}`,
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  async tonePreset(interaction) {
+    if (!interaction.guild) {
+      await interaction.reply({ content: "This command can only be used in a server.", flags: MessageFlags.Ephemeral });
+      return;
+    }
+    const settings = this.client.getSettings(interaction.guild);
+    const preset = interaction.options.getString("preset");
+    if (preset) {
+      if (preset === "unset") {
+        if (this.client.settings.has(interaction.guild.id)) {
+          this.client.settings.delete(interaction.guild.id, "ai_tone_preset");
+        }
+        await interaction.reply({
+          content: "Tone preset cleared (using default).",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (!Object.prototype.hasOwnProperty.call(TONE_PRESETS, preset)) {
+        await interaction.reply({
+          content: `Unknown tone preset. Choose one of: ${Object.keys(TONE_PRESETS).join(", ")}, or unset.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (!this.client.settings.has(interaction.guild.id)) this.client.settings.set(interaction.guild.id, {});
+      this.client.settings.set(interaction.guild.id, preset, "ai_tone_preset");
+      const label = TONE_PRESETS[preset].label;
+      await interaction.reply({
+        content: `Tone preset set to: \`${preset}\` (${label})`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const current = resolveTonePreset(settings);
+    await interaction.reply({
+      content: current
+        ? `The current tone preset is: \`${current}\` (${TONE_PRESETS[current].label})`
+        : "No tone preset is set (default).",
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  async aiChat(interaction) {
+    if (!interaction.guild) {
+      await interaction.reply({ content: "This command can only be used in a server.", flags: MessageFlags.Ephemeral });
+      return;
+    }
+    const settings = this.client.getSettings(interaction.guild);
+    const enabled = interaction.options.getBoolean("enabled");
+    if (enabled !== null && enabled !== undefined) {
+      if (!this.client.settings.has(interaction.guild.id)) this.client.settings.set(interaction.guild.id, {});
+      this.client.settings.set(interaction.guild.id, enabled, "ai_chat_enabled");
+      await interaction.reply({
+        content: enabled
+          ? "AI chat enabled (`on`)."
+          : "AI chat disabled (`off`). @mentions will receive Markov replies instead.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const state = isAiChatEnabled(settings) ? "on" : "off";
+    const suffix = this.hasGuildOverride(interaction.guild.id, "ai_chat_enabled") ? "" : " (default)";
+    await interaction.reply({
+      content: `AI chat is currently: \`${state}\`${suffix}`,
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  async resetChat(interaction) {
+    if (!interaction.guild) {
+      await interaction.reply({ content: "This command can only be used in a server.", flags: MessageFlags.Ephemeral });
+      return;
+    }
+    const cleared = resetChatPersonalitySettings(this.client.settings, interaction.guild.id);
+    if (cleared.length === 0) {
+      await interaction.reply({
+        content: "Opt-in chat knobs are already at their defaults. No changes made.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    await interaction.reply({
+      content:
+        "Reset opt-in chat knobs to defaults (`unpromptedstyle: markov`, `tonepreset: unset`, `aichat: on`). Existing settings like `randRspPct`, `markovLevel`, and `/setpersonality` were left unchanged.",
+      flags: MessageFlags.Ephemeral,
+    });
   }
 }
 

@@ -5,6 +5,7 @@
  *
  * Enmap `settings` (per guild, merged over config.defaultSettings):
  *   prefix, randRspPct, markovLevel, ai_selected_personality,
+ *   ai_unprompted_style, ai_tone_preset, ai_chat_enabled (FUR-357),
  *   adminRole, modRole, systemNotice,
  *   mentionCooldown / mention_cooldown / ai_mention_cooldown / mentionCooldownMs
  *     (not written by current chat code — FUR-23 is prompt-only; still shown if set via !set)
@@ -24,6 +25,13 @@
  * Env / config.json (global, not dumped here):
  *   token, geminiKey, google_key, bugsnagKey, LOTR_API_KEY, BGGToken, botOwnerId, admins
  */
+import {
+  CHAT_PERSONALITY_SETTING_KEYS,
+  resolveUnpromptedStyle,
+  resolveTonePreset,
+  isAiChatEnabled,
+} from "./chatPersonalityConfig.js";
+
 const PERSONALITY_NAMES = {
   bender: "Bender",
   detective: "Hardboiled AI Detective",
@@ -64,6 +72,7 @@ const DISPLAYED_SETTING_KEYS = new Set([
   "randRspPct",
   "markovLevel",
   "ai_selected_personality",
+  ...CHAT_PERSONALITY_SETTING_KEYS,
   "adminRole",
   "modRole",
   "systemNotice",
@@ -189,6 +198,30 @@ function personalitySnapshot(settings, overrides) {
   };
 }
 
+function unpromptedStyleSnapshot(settings, overrides) {
+  const set = hasOwn(overrides, "ai_unprompted_style") && !isEmptySetting(overrides.ai_unprompted_style);
+  return {
+    value: resolveUnpromptedStyle(settings),
+    source: set ? "override" : "default",
+  };
+}
+
+function tonePresetSnapshot(settings, overrides) {
+  const set = hasOwn(overrides, "ai_tone_preset") && !isEmptySetting(overrides.ai_tone_preset);
+  return {
+    value: resolveTonePreset(settings) || "unset",
+    source: set ? "override" : "default",
+  };
+}
+
+function aiChatSnapshot(settings, overrides) {
+  const set = hasOwn(overrides, "ai_chat_enabled") && !isEmptySetting(overrides.ai_chat_enabled);
+  return {
+    value: isAiChatEnabled(settings) ? "on" : "off",
+    source: set ? "override" : "default",
+  };
+}
+
 function mentionCooldownSnapshot(settings, overrides) {
   const found = findFirstKey([overrides, settings], MENTION_COOLDOWN_KEYS);
   if (!found) {
@@ -252,6 +285,9 @@ function buildGuildSnapshot({
   const merged = asPlainObject(settings);
   const guildOverrides = asPlainObject(overrides);
   const personality = personalitySnapshot(merged, guildOverrides);
+  const unpromptedStyle = unpromptedStyleSnapshot(merged, guildOverrides);
+  const tonePreset = tonePresetSnapshot(merged, guildOverrides);
+  const aiChat = aiChatSnapshot(merged, guildOverrides);
   const mentionCooldown = mentionCooldownSnapshot(merged, guildOverrides);
   const contextPack = contextPackSnapshot(merged, guildOverrides);
   const starboardChannel = starboard.starboardChannel || starboard.starboardChannelId;
@@ -260,6 +296,9 @@ function buildGuildSnapshot({
     id: String(guildId),
     name: guildName || "(unknown guild)",
     personality,
+    unpromptedStyle,
+    tonePreset,
+    aiChat,
     prefix: settingField(merged, guildOverrides, "prefix"),
     randRspPct: settingField(merged, guildOverrides, "randRspPct"),
     markovLevel: settingField(merged, guildOverrides, "markovLevel"),
@@ -385,6 +424,7 @@ function formatGuildSection(snapshot) {
   return [
     `**${snapshot.name}** — \`${snapshot.id}\``,
     `Personality: ${personality}`,
+    `AI chat: ${marked(snapshot.aiChat)} · unprompted ${marked(snapshot.unpromptedStyle)} · tone ${marked(snapshot.tonePreset)}`,
     `Chat: prefix \`${marked(snapshot.prefix)}\` · randRsp ${randRsp} · markov ${marked(snapshot.markovLevel)} · mention cooldown ${snapshot.mentionCooldown.display}`,
     `Roles: admin ${marked(snapshot.adminRole)} · mod ${marked(snapshot.modRole)} · systemNotice ${marked(snapshot.systemNotice)}`,
     `Context pack: ${snapshot.contextPack.configured ? "yes" : "no"}`,

@@ -161,6 +161,7 @@ function makeHarness({
     repliedUserId = null,
     channel,
     randRspPct = "0",
+    settingsOverrides = {},
     startThread,
   }) {
     const msgId = String(nextMsgId++);
@@ -182,6 +183,7 @@ function makeHarness({
         prefix: "!",
         randRspPct,
         markovLevel: "2",
+        ...settingsOverrides,
       },
       reference: referenceMessageId ? { messageId: String(referenceMessageId) } : null,
       mentions: {
@@ -733,5 +735,56 @@ describe("chatExchangeTracker + Chatbot", () => {
     assert.equal(h.warnings.length, 1);
     assert.equal(h.errors.length, 0);
     assert.match(channel.sent[channel.sent.length - 1].payload.content, /message inside archived thread/);
+  });
+
+  it("does not start an exchange or create a thread when ai_chat_enabled is false", async () => {
+    const h = makeHarness();
+    const channel = h.makeChannel("chan-1");
+
+    for (const n of ["1", "2", "3"]) {
+      await h.bot.run(
+        h.makeMessage({
+          channel,
+          content: `<@bot-1> ${n}`,
+          settingsOverrides: { ai_chat_enabled: false },
+        }),
+        [],
+        0
+      );
+    }
+
+    assert.equal(h.createdThreads.length, 0);
+    assert.equal(h.tracker.getExchange("guild-1", "chan-1", "user-1"), null);
+    assert.equal(channel.sent.length, 3);
+    assert.deepEqual(
+      channel.sent.map((entry) => entry.payload),
+      ["markov sentence", "markov sentence", "markov sentence"]
+    );
+    assert.equal(h.errors.length, 0);
+  });
+
+  it("does not start or advance an exchange on unprompted AI replies when ai_unprompted_style is ai", async () => {
+    const h = makeHarness();
+    const channel = h.makeChannel("chan-1");
+
+    for (const n of ["1", "2", "3"]) {
+      await h.bot.run(
+        h.makeMessage({
+          channel,
+          content: `ambient message ${n}`,
+          mentionsBot: false,
+          randRspPct: "100",
+          settingsOverrides: { ai_unprompted_style: "ai" },
+        }),
+        [],
+        0
+      );
+    }
+
+    assert.equal(h.createdThreads.length, 0);
+    assert.equal(h.tracker.getExchange("guild-1", "chan-1", "user-1"), null);
+    assert.equal(channel.sent.length, 3);
+    assert.match(channel.sent[2].payload.content, /ambient message 3/);
+    assert.equal(h.errors.length, 0);
   });
 });

@@ -1,5 +1,6 @@
 import Command from '../../base/Command.js';
 import { createChatExchangeTracker, isThreadChannel } from '../../modules/chatExchangeTracker.js';
+import { isAiChatEnabled, shouldUseAiReply } from '../../modules/chatPersonalityConfig.js';
 import { splitForDiscord } from '../../modules/splitForDiscord.js';
 class Chatbot extends Command {
     constructor(client){
@@ -43,54 +44,65 @@ class Chatbot extends Command {
                 const decision = tracker.classifyMessage(message, this.client.user.id)
                 var responseChance = parseInt(message.settings.randRspPct)
                 var respond = Math.floor(Math.random() * 100)
-                if (decision.shouldReply) {
-                    const exchange = tracker.beginReply(message, decision)
-                    try {
-                        const words = db.makeSentence(message.settings.markovLevel)
-                        console.log("responding...")
-                        const { contents, snapshot } = await this.client.geminiAI.buildContext(message, words)
-                        const {response, imageResponse} = await this.client.geminiAI.generateContent(contents, snapshot)
-                        const parts = response.split('||SEPARATE||').map(chunk => chunk.trim()).filter(Boolean)
-                        const outbound = []
-                        for (let i = 0; i < parts.length; i++) {
-                            const processed = i === 0
-                                ? keepFirstMentions(parts[i], snapshot.displayNamesById)
-                                : replaceMentionsWithNicks(parts[i], snapshot.displayNamesById)
-                            const thoughts = splitForDiscord(processed)
-                            for (const thought of thoughts) {
-                                outbound.push({
-                                    content: thought,
-                                    allowedMentions: mentionOptions(thought, i === 0)
-                                })
+                const isMention = Boolean(message.mentions?.users?.has?.(this.client.user.id))
+                const aiEnabled = isAiChatEnabled(message.settings)
+                const isExchangeTrigger = decision.shouldReply && aiEnabled
+                if (isExchangeTrigger || isMention || respond < responseChance) {
+                    const useAi = shouldUseAiReply({
+                        isMention: isMention || isExchangeTrigger,
+                        settings: message.settings,
+                    })
+                    if (useAi) {
+                        const exchange = isExchangeTrigger
+                            ? tracker.beginReply(message, decision)
+                            : null
+                        try {
+                            const words = db.makeSentence(message.settings.markovLevel)
+                            console.log("responding...")
+                            const { contents, snapshot } = await this.client.geminiAI.buildContext(message, words)
+                            const {response, imageResponse} = await this.client.geminiAI.generateContent(contents, snapshot)
+                            const parts = response.split('||SEPARATE||').map(chunk => chunk.trim()).filter(Boolean)
+                            const outbound = []
+                            for (let i = 0; i < parts.length; i++) {
+                                const processed = i === 0
+                                    ? keepFirstMentions(parts[i], snapshot.displayNamesById)
+                                    : replaceMentionsWithNicks(parts[i], snapshot.displayNamesById)
+                                const thoughts = splitForDiscord(processed)
+                                for (const thought of thoughts) {
+                                    outbound.push({
+                                        content: thought,
+                                        allowedMentions: mentionOptions(thought, i === 0)
+                                    })
+                                }
                             }
+                            const targetChannel = await tracker.resolveDeliveryChannel(
+                                exchange,
+                                message,
+                                snapshot,
+                                this.client
+                            )
+                            const fallbackChannel = resolveFallbackChannel(
+                                message,
+                                exchange,
+                                this.client
+                            )
+                            const sentIds = await deliverReply({
+                                targetChannel,
+                                fallbackChannel,
+                                outbound,
+                                imageResponse,
+                                exchange,
+                                tracker,
+                                logger: this.client.logger,
+                            })
+                            tracker.recordBotMessages(exchange, sentIds)
+                        } finally {
+                            tracker.finishReply(exchange)
                         }
-                        const targetChannel = await tracker.resolveDeliveryChannel(
-                            exchange,
-                            message,
-                            snapshot,
-                            this.client
-                        )
-                        const fallbackChannel = resolveFallbackChannel(
-                            message,
-                            exchange,
-                            this.client
-                        )
-                        const sentIds = await deliverReply({
-                            targetChannel,
-                            fallbackChannel,
-                            outbound,
-                            imageResponse,
-                            exchange,
-                            tracker,
-                            logger: this.client.logger,
-                        })
-                        tracker.recordBotMessages(exchange, sentIds)
-                    } finally {
-                        tracker.finishReply(exchange)
+                    } else {
+                        const words = db.makeSentence(message.settings.markovLevel)
+                        await message.channel.send(words)
                     }
-                } else if (respond < responseChance) {
-                    const words = db.makeSentence(message.settings.markovLevel)
-                    await message.channel.send(words)
                 }
             }
         } catch (e) {
