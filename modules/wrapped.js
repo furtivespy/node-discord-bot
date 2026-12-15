@@ -15,9 +15,11 @@ import {
 import { MAX_ROAST_CHARS, generateWrappedTopicsAndRoast } from "./wrappedRoast.js";
 import {
   analyzeWordsAndCatchphrases,
+  isYearFullyTrackedForReactions,
   listCuratedPhrases,
   queryReactionCandidates,
   queryTopTrackedReactions,
+  queryTrackedReactionIds,
   queryYearMessages,
   queryYearStats,
   sampleMessagesByMonth,
@@ -371,13 +373,15 @@ async function generateGuildWrapped({
     guildMembersCache,
   });
 
+  const reactionLimit = 5;
+  const fullyTracked = isYearFullyTrackedForReactions(db, resolvedYear);
   const trackedReactions = queryTopTrackedReactions(db, {
     year: resolvedYear,
-    limit: 5,
+    limit: reactionLimit,
   });
 
   let reactions;
-  if (trackedReactions.length > 0) {
+  if (fullyTracked) {
     reactions = await formatTrackedReactedMessages({
       guild,
       rows: trackedReactions,
@@ -388,15 +392,51 @@ async function generateGuildWrapped({
       year: resolvedYear,
       maxCandidates: maxReactionFetches || 40,
     });
+    const trackedIds = queryTrackedReactionIds(
+      db,
+      candidates.map((c) => c.id)
+    );
+    const untrackedCandidates = candidates.filter((c) => !trackedIds.has(c.id));
 
-    reactions = await reactionFetcher({
-      guild,
-      candidates,
-      limit: 5,
-      maxFetches: maxReactionFetches || 40,
-      delayMs,
-      logger: client.logger,
-    });
+    const fallbackResult =
+      untrackedCandidates.length > 0
+        ? await reactionFetcher({
+            guild,
+            candidates: untrackedCandidates,
+            limit: reactionLimit,
+            maxFetches: maxReactionFetches || 40,
+            delayMs,
+            logger: client.logger,
+          })
+        : { items: [], fetchedCount: 0, candidateCount: 0 };
+
+    if (trackedReactions.length === 0) {
+      reactions = fallbackResult;
+    } else {
+      const trackedFormatted = await formatTrackedReactedMessages({
+        guild,
+        rows: trackedReactions,
+        delayMs,
+      });
+      const byId = new Map();
+      for (const item of trackedFormatted.items) {
+        byId.set(item.id, item);
+      }
+      for (const item of fallbackResult.items || []) {
+        if (!byId.has(item.id)) {
+          byId.set(item.id, item);
+        }
+      }
+      const mergedItems = [...byId.values()]
+        .sort((a, b) => b.totalReactions - a.totalReactions || b.createdAt - a.createdAt)
+        .slice(0, reactionLimit);
+      reactions = {
+        items: mergedItems,
+        fetchedCount: fallbackResult.fetchedCount || 0,
+        candidateCount: trackedReactions.length + (fallbackResult.candidateCount || 0),
+        source: "merged",
+      };
+    }
   }
 
   const monthlySamples = sampleMessagesByMonth(db, {

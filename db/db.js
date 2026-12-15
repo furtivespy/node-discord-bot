@@ -63,6 +63,11 @@ class Database {
           updated_at INTEGER NOT NULL
         )`).run()
         this.db.prepare('CREATE INDEX IF NOT EXISTS idx_message_reactions_created_total ON message_reactions (created_at, total_count DESC)').run()
+        this.db.prepare(`CREATE TABLE IF NOT EXISTS reaction_tracking_meta (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          started_at INTEGER NOT NULL
+        )`).run()
+        this.db.prepare("INSERT OR IGNORE INTO reaction_tracking_meta (id, started_at) VALUES (1, ?)").run(Date.now())
         this.db.prepare(`CREATE TABLE IF NOT EXISTS backfill_state (
           channel_id TEXT PRIMARY KEY,
           oldest_id_seen TEXT,
@@ -413,6 +418,12 @@ class Database {
             }
             return removed
         })
+        this.selectReactionTrackingStartedAtStmt = this.db.prepare(
+            "SELECT started_at FROM reaction_tracking_meta WHERE id = 1"
+        )
+        this.upsertReactionTrackingStartedAtStmt = this.db.prepare(
+            "INSERT INTO reaction_tracking_meta (id, started_at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET started_at = excluded.started_at"
+        )
     }
 
     makeSentence(ngramLength, startWithWord){
@@ -855,6 +866,16 @@ class Database {
     deleteMessageReactions(messageIds) {
         if (!Array.isArray(messageIds) || messageIds.length === 0) return 0
         return this.deleteMessageReactionsTxn(messageIds.map(String))
+    }
+
+    getReactionTrackingStartedAt() {
+        const row = this.selectReactionTrackingStartedAtStmt.get()
+        return row && Number.isFinite(row.started_at) ? Number(row.started_at) : null
+    }
+
+    setReactionTrackingStartedAt(timestampMs) {
+        if (!Number.isFinite(timestampMs)) return
+        this.upsertReactionTrackingStartedAtStmt.run(Math.floor(timestampMs))
     }
 
     top500Words() {

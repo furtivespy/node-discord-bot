@@ -186,6 +186,15 @@ describe("reactionTracker live tracking (FUR-359)", () => {
       assert.equal(db.getMessageReaction("m-1").total_count, 3);
       assert.deepEqual(parseEmojiCounts(db.getMessageReaction("m-1").emoji_counts), { "🔥": 3 });
 
+      // Unicode variation selector mismatch (❤️ vs ❤) updates the same key without double-counting
+      await trackReactionAdd(client, { partial: false, message: m1, emoji: { name: "❤️" }, count: 2 });
+      await trackReactionAdd(client, { partial: false, message: m1, emoji: { name: "❤" }, count: 3 });
+      assert.equal(db.getMessageReaction("m-1").total_count, 6);
+      assert.deepEqual(parseEmojiCounts(db.getMessageReaction("m-1").emoji_counts), {
+        "🔥": 3,
+        "❤": 3,
+      });
+
       // Remove-all clears m-1 even on a partial message stub
       assert.equal(trackReactionRemoveAll(client, { id: "m-1", guildId }), true);
       assert.equal(db.getMessageReaction("m-1"), null);
@@ -310,10 +319,11 @@ describe("reactionTracker live tracking (FUR-359)", () => {
 });
 
 describe("Wrapped reading from message_reactions (FUR-359)", () => {
-  it("reads true top messages from message_reactions outside busy windows without live Discord fetches", async () => {
+  it("reads true top messages from message_reactions outside busy windows without live Discord fetches when full year is tracked", async () => {
     const { db, guildId, cleanup } = createRealGuildDb();
     try {
       const client = createMockClient({ db });
+      db.setReactionTrackingStartedAt(Date.UTC(2026, 0, 1, 0, 0, 0));
       db.setPersonName("u-1", "Real Name Shane");
 
       // Insert archived messages: a busy burst in March AND a quiet standalone message in August
@@ -450,6 +460,110 @@ describe("Wrapped reading from message_reactions (FUR-359)", () => {
       assert.match(reactionsDesc, /legendary quiet-night joke/);
       assert.match(reactionsDesc, /\*\*Captain Shane\*\*/);
       assert.match(reactionsDesc, /\*\*12\*\* reactions/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("merges tracked December rows with sampled Jan-Nov candidates for partial-year Wrapped 2026 without re-fetching tracked IDs", async () => {
+    const { db, guildId, cleanup } = createRealGuildDb();
+    try {
+      const client = createMockClient({ db });
+      // Tracking started mid-December 2026 -> 2026 is only partially tracked
+      db.setReactionTrackingStartedAt(Date.UTC(2026, 11, 14, 0, 0, 0));
+
+      db.insertChatMessage({
+        id: "m-jan-hit",
+        channel_id: "c-general",
+        author_id: "u-1",
+        author_name: "Shane",
+        content: "massive January hit from before live reaction tracking started",
+        created_at: Date.UTC(2026, 0, 15, 20, 0, 0),
+        is_bot: 0,
+      });
+      db.insertChatMessage({
+        id: "m-dec-tracked",
+        channel_id: "c-general",
+        author_id: "u-2",
+        author_name: "Will",
+        content: "December message tracked live after rollout",
+        created_at: Date.UTC(2026, 11, 15, 10, 0, 0),
+        is_bot: 0,
+      });
+
+      await trackReactionAdd(client, {
+        partial: false,
+        message: makeMessage({
+          id: "m-dec-tracked",
+          guildId,
+          channelId: "c-general",
+          authorId: "u-2",
+          createdTimestamp: Date.UTC(2026, 11, 15, 10, 0, 0),
+        }),
+        emoji: { name: "🔥" },
+        count: 5,
+      });
+
+      const fetchedCandidateIds = [];
+      const guild = {
+        id: guildId,
+        name: "Partial Year Server",
+        channels: { cache: new Map() },
+        members: { cache: new Map() },
+      };
+
+      const result = await generateGuildWrapped({
+        client,
+        guild,
+        year: 2026,
+        isPreview: true,
+        delayMs: 0,
+        reactionFetcher: async ({ candidates }) => {
+          fetchedCandidateIds.push(...candidates.map((c) => c.id));
+          return {
+            items: [
+              {
+                id: "m-jan-hit",
+                channelId: "c-general",
+                authorId: "u-1",
+                authorName: "Shane",
+                content: "massive January hit from before live reaction tracking started",
+                totalReactions: 15,
+                topEmojis: [{ emoji: "😂", count: 15 }],
+                jumpUrl: `https://discord.com/channels/${guildId}/c-general/m-jan-hit`,
+                createdAt: Date.UTC(2026, 0, 15, 20, 0, 0),
+              },
+              // Even if fetcher somehow returned a stale count for m-dec-tracked, tracked wins
+              {
+                id: "m-dec-tracked",
+                channelId: "c-general",
+                authorId: "u-2",
+                authorName: "Will",
+                content: "December message tracked live after rollout",
+                totalReactions: 1,
+                topEmojis: [{ emoji: "🔥", count: 1 }],
+                jumpUrl: `https://discord.com/channels/${guildId}/c-general/m-dec-tracked`,
+                createdAt: Date.UTC(2026, 11, 15, 10, 0, 0),
+              },
+            ],
+            fetchedCount: candidates.length,
+            candidateCount: candidates.length,
+          };
+        },
+        roastGenerator: async () => ({ topics: [], roast: "Partial year merge works." }),
+      });
+
+      assert.deepEqual(
+        fetchedCandidateIds,
+        ["m-jan-hit"],
+        "expected already-tracked December message to be skipped from live Discord fetches"
+      );
+      assert.equal(result.reactions.source, "merged");
+      assert.equal(result.reactions.items.length, 2);
+      assert.equal(result.reactions.items[0].id, "m-jan-hit");
+      assert.equal(result.reactions.items[0].totalReactions, 15);
+      assert.equal(result.reactions.items[1].id, "m-dec-tracked");
+      assert.equal(result.reactions.items[1].totalReactions, 5);
     } finally {
       cleanup();
     }

@@ -776,6 +776,57 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
 }
 
 /**
+ * Read persisted tracking start timestamp (epoch ms) from `reaction_tracking_meta`.
+ * Returns null if the table or row does not exist.
+ */
+function getReactionTrackingStartedAt(db) {
+  if (typeof db?.getReactionTrackingStartedAt === "function") {
+    return db.getReactionTrackingStartedAt();
+  }
+  const sqlite = rawSqlite(db);
+  if (!sqlite || typeof sqlite.prepare !== "function") return null;
+  if (!hasTable(sqlite, "reaction_tracking_meta")) return null;
+  const row = sqlite.prepare("SELECT started_at FROM reaction_tracking_meta WHERE id = 1").get();
+  return row && Number.isFinite(row.started_at) ? Number(row.started_at) : null;
+}
+
+/**
+ * True only when live reaction tracking started on or before the start of `year`
+ * (UTC Jan 1 00:00:00), meaning `message_reactions` covers the entire year and
+ * legacy candidate sampling is not needed.
+ */
+function isYearFullyTrackedForReactions(db, year) {
+  const startedAt = getReactionTrackingStartedAt(db);
+  if (!Number.isFinite(startedAt)) return false;
+  const { startMs } = yearBoundsUtc(year);
+  return startedAt <= startMs;
+}
+
+/**
+ * Return the subset of `messageIds` already present in `message_reactions`
+ * so partial-year fallback runs avoid re-fetching already-tracked messages.
+ */
+function queryTrackedReactionIds(db, messageIds = []) {
+  const tracked = new Set();
+  if (!Array.isArray(messageIds) || messageIds.length === 0) return tracked;
+  const sqlite = rawSqlite(db);
+  if (!sqlite || typeof sqlite.prepare !== "function") return tracked;
+  if (!hasTable(sqlite, "message_reactions")) return tracked;
+
+  const uniqueIds = [...new Set(messageIds.filter(Boolean).map(String))];
+  if (uniqueIds.length === 0) return tracked;
+
+  const placeholders = uniqueIds.map(() => "?").join(", ");
+  const rows = sqlite
+    .prepare(`SELECT message_id FROM message_reactions WHERE message_id IN (${placeholders})`)
+    .all(...uniqueIds);
+  for (const row of rows) {
+    tracked.add(row.message_id);
+  }
+  return tracked;
+}
+
+/**
  * Read top reacted human messages for the target year directly from the live
  * `message_reactions` table (FUR-359), LEFT JOINed with `chat_messages` for
  * optional snippet/author metadata. Returns an empty array when the table has
@@ -1241,12 +1292,15 @@ export {
   formatHourUtc,
   formatMonthLabel,
   fuzzyPhraseKey,
+  getReactionTrackingStartedAt,
   isStopword,
+  isYearFullyTrackedForReactions,
   listCuratedPhrases,
   normalizePhrase,
   phrasesFuzzyMatch,
   queryReactionCandidates,
   queryTopTrackedReactions,
+  queryTrackedReactionIds,
   queryYearMessages,
   queryYearStats,
   removeCuratedPhrase,

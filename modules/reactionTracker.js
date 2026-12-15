@@ -23,6 +23,10 @@ function formatReactionEmoji(emoji) {
   return name || null;
 }
 
+function normalizeUnicodeEmojiKey(key) {
+  return String(key || "").replace(/\uFE0F/g, "");
+}
+
 function findMatchingEmojiKey(emojiCounts, emoji) {
   const key = formatReactionEmoji(emoji);
   if (key && Object.hasOwn(emojiCounts, key)) {
@@ -31,6 +35,12 @@ function findMatchingEmojiKey(emojiCounts, emoji) {
   if (emoji?.id) {
     const suffix = `:${emoji.id}>`;
     const match = Object.keys(emojiCounts).find((k) => k.endsWith(suffix));
+    if (match) return match;
+  } else if (key) {
+    const normalized = normalizeUnicodeEmojiKey(key);
+    const match = Object.keys(emojiCounts).find(
+      (k) => !k.startsWith("<") && normalizeUnicodeEmojiKey(k) === normalized
+    );
     if (match) return match;
   }
   return key;
@@ -128,6 +138,29 @@ function seedEmojiCountsFromMessage(message) {
   return counts;
 }
 
+function saveMessageReactionRow(
+  db,
+  { messageId, guildId, channelId, authorId, isBot, createdAt, emojiCounts }
+) {
+  const totalCount = sumCounts(emojiCounts);
+  if (totalCount <= 0) {
+    db.deleteMessageReaction(messageId);
+    return true;
+  }
+  db.upsertMessageReaction({
+    message_id: String(messageId),
+    guild_id: String(guildId),
+    channel_id: String(channelId),
+    author_id: String(authorId),
+    is_bot: isBot ? 1 : 0,
+    created_at: createdAt,
+    total_count: totalCount,
+    emoji_counts: JSON.stringify(emojiCounts),
+    updated_at: Date.now(),
+  });
+  return true;
+}
+
 async function trackReactionAdd(client, reaction) {
   const message = await resolveReactionMessage(reaction, client?.logger);
   if (!isTrackableReactionMessage(client, message)) return false;
@@ -156,8 +189,7 @@ async function trackReactionAdd(client, reaction) {
     delete emojiCounts[emojiKey];
   }
 
-  const totalCount = sumCounts(emojiCounts);
-  if (totalCount <= 0) {
+  if (sumCounts(emojiCounts) <= 0) {
     db.deleteMessageReaction(message.id);
     return true;
   }
@@ -168,20 +200,17 @@ async function trackReactionAdd(client, reaction) {
   const createdAt = Number.isFinite(message.createdTimestamp)
     ? message.createdTimestamp
     : (existing?.created_at ?? Date.now());
-  const isBot = message.author ? (message.author.bot ? 1 : 0) : (existing?.is_bot ?? 0);
+  const isBot = message.author ? Boolean(message.author.bot) : Boolean(existing?.is_bot);
 
-  db.upsertMessageReaction({
-    message_id: String(message.id),
-    guild_id: String(message.guild.id),
-    channel_id: String(message.channel.id),
-    author_id: String(authorId),
-    is_bot: isBot,
-    created_at: createdAt,
-    total_count: totalCount,
-    emoji_counts: JSON.stringify(emojiCounts),
-    updated_at: Date.now(),
+  return saveMessageReactionRow(db, {
+    messageId: message.id,
+    guildId: message.guild.id,
+    channelId: message.channel.id,
+    authorId,
+    isBot,
+    createdAt,
+    emojiCounts,
   });
-  return true;
 }
 
 async function trackReactionRemove(client, reaction) {
@@ -209,22 +238,18 @@ async function trackReactionRemove(client, reaction) {
         else delete emojiCounts[emojiKey];
       }
     }
-    const totalCount = sumCounts(emojiCounts);
-    if (totalCount <= 0) return false;
+    if (sumCounts(emojiCounts) <= 0) return false;
     const authorId = message.author?.id || null;
     if (!authorId) return false;
-    db.upsertMessageReaction({
-      message_id: String(messageId),
-      guild_id: String(guildId),
-      channel_id: String(message.channel.id),
-      author_id: String(authorId),
-      is_bot: message.author.bot ? 1 : 0,
-      created_at: Number.isFinite(message.createdTimestamp) ? message.createdTimestamp : Date.now(),
-      total_count: totalCount,
-      emoji_counts: JSON.stringify(emojiCounts),
-      updated_at: Date.now(),
+    return saveMessageReactionRow(db, {
+      messageId,
+      guildId,
+      channelId: message.channel.id,
+      authorId,
+      isBot: Boolean(message.author.bot),
+      createdAt: Number.isFinite(message.createdTimestamp) ? message.createdTimestamp : Date.now(),
+      emojiCounts,
     });
-    return true;
   }
 
   const emojiCounts = parseEmojiCounts(existing.emoji_counts);
@@ -242,26 +267,17 @@ async function trackReactionRemove(client, reaction) {
     }
   }
 
-  const totalCount = sumCounts(emojiCounts);
-  if (totalCount <= 0) {
-    db.deleteMessageReaction(messageId);
-    return true;
-  }
-
-  db.upsertMessageReaction({
-    message_id: String(existing.message_id),
-    guild_id: String(existing.guild_id),
-    channel_id: String(message?.channel?.id || existing.channel_id),
-    author_id: String(message?.author?.id || existing.author_id),
-    is_bot: message?.author ? (message.author.bot ? 1 : 0) : existing.is_bot,
-    created_at: Number.isFinite(message?.createdTimestamp)
+  return saveMessageReactionRow(db, {
+    messageId: existing.message_id,
+    guildId: existing.guild_id,
+    channelId: message?.channel?.id || existing.channel_id,
+    authorId: message?.author?.id || existing.author_id,
+    isBot: message?.author ? Boolean(message.author.bot) : Boolean(existing.is_bot),
+    createdAt: Number.isFinite(message?.createdTimestamp)
       ? message.createdTimestamp
       : existing.created_at,
-    total_count: totalCount,
-    emoji_counts: JSON.stringify(emojiCounts),
-    updated_at: Date.now(),
+    emojiCounts,
   });
-  return true;
 }
 
 function trackReactionRemoveEmoji(client, reaction) {
@@ -279,24 +295,15 @@ function trackReactionRemoveEmoji(client, reaction) {
   if (!matchedKey || !Object.hasOwn(emojiCounts, matchedKey)) return false;
 
   delete emojiCounts[matchedKey];
-  const totalCount = sumCounts(emojiCounts);
-  if (totalCount <= 0) {
-    db.deleteMessageReaction(messageId);
-    return true;
-  }
-
-  db.upsertMessageReaction({
-    message_id: String(existing.message_id),
-    guild_id: String(existing.guild_id),
-    channel_id: String(existing.channel_id),
-    author_id: String(existing.author_id),
-    is_bot: existing.is_bot,
-    created_at: existing.created_at,
-    total_count: totalCount,
-    emoji_counts: JSON.stringify(emojiCounts),
-    updated_at: Date.now(),
+  return saveMessageReactionRow(db, {
+    messageId: existing.message_id,
+    guildId: existing.guild_id,
+    channelId: existing.channel_id,
+    authorId: existing.author_id,
+    isBot: Boolean(existing.is_bot),
+    createdAt: existing.created_at,
+    emojiCounts,
   });
-  return true;
 }
 
 function trackReactionRemoveAll(client, message) {
