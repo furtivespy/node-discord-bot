@@ -51,6 +51,18 @@ class Database {
           is_bot INTEGER NOT NULL DEFAULT 0
         )`).run()
         this.db.prepare('CREATE INDEX IF NOT EXISTS idx_chat_messages_channel_created ON chat_messages (channel_id, created_at)').run()
+        this.db.prepare(`CREATE TABLE IF NOT EXISTS message_reactions (
+          message_id TEXT PRIMARY KEY,
+          guild_id TEXT NOT NULL,
+          channel_id TEXT NOT NULL,
+          author_id TEXT NOT NULL,
+          is_bot INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          total_count INTEGER NOT NULL DEFAULT 0,
+          emoji_counts TEXT NOT NULL DEFAULT '{}',
+          updated_at INTEGER NOT NULL
+        )`).run()
+        this.db.prepare('CREATE INDEX IF NOT EXISTS idx_message_reactions_created_total ON message_reactions (created_at, total_count DESC)').run()
         this.db.prepare(`CREATE TABLE IF NOT EXISTS backfill_state (
           channel_id TEXT PRIMARY KEY,
           oldest_id_seen TEXT,
@@ -372,6 +384,35 @@ class Database {
         this.setUploadProgressStmt = this.db.prepare(
             "UPDATE backfill_worker SET upload_channel_id = ?, upload_period_key = ?, upload_period_type = ?, updated_at = ? WHERE id = 1"
         )
+        this.selectMessageReactionStmt = this.db.prepare(
+            "SELECT * FROM message_reactions WHERE message_id = ?"
+        )
+        this.upsertMessageReactionStmt = this.db.prepare(`
+            INSERT INTO message_reactions (
+              message_id, guild_id, channel_id, author_id, is_bot, created_at, total_count, emoji_counts, updated_at
+            ) VALUES (
+              @message_id, @guild_id, @channel_id, @author_id, @is_bot, @created_at, @total_count, @emoji_counts, @updated_at
+            )
+            ON CONFLICT(message_id) DO UPDATE SET
+              guild_id = excluded.guild_id,
+              channel_id = excluded.channel_id,
+              author_id = excluded.author_id,
+              is_bot = excluded.is_bot,
+              created_at = excluded.created_at,
+              total_count = excluded.total_count,
+              emoji_counts = excluded.emoji_counts,
+              updated_at = excluded.updated_at
+        `)
+        this.deleteMessageReactionStmt = this.db.prepare(
+            "DELETE FROM message_reactions WHERE message_id = ?"
+        )
+        this.deleteMessageReactionsTxn = this.db.transaction((messageIds) => {
+            let removed = 0
+            for (const id of messageIds) {
+                removed += this.deleteMessageReactionStmt.run(id).changes
+            }
+            return removed
+        })
     }
 
     makeSentence(ngramLength, startWithWord){
@@ -795,6 +836,25 @@ class Database {
 
     hasBackfillCrawlWork() {
         return Boolean(this.getNextBackfillChannel(''))
+    }
+
+    getMessageReaction(messageId) {
+        if (!messageId) return null
+        return this.selectMessageReactionStmt.get(String(messageId)) || null
+    }
+
+    upsertMessageReaction(row) {
+        this.upsertMessageReactionStmt.run(row)
+    }
+
+    deleteMessageReaction(messageId) {
+        if (!messageId) return false
+        return this.deleteMessageReactionStmt.run(String(messageId)).changes > 0
+    }
+
+    deleteMessageReactions(messageIds) {
+        if (!Array.isArray(messageIds) || messageIds.length === 0) return 0
+        return this.deleteMessageReactionsTxn(messageIds.map(String))
     }
 
     top500Words() {

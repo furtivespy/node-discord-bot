@@ -16,6 +16,14 @@ import { promisify } from "node:util";
 import database from "./db/db.js";
 import { createGeminiAI } from "./modules/geminiai.js";
 import { archiveLiveMessage } from "./modules/chatArchive.js";
+import {
+  trackMessageDelete,
+  trackMessageDeleteBulk,
+  trackReactionAdd,
+  trackReactionRemove,
+  trackReactionRemoveAll,
+  trackReactionRemoveEmoji,
+} from "./modules/reactionTracker.js";
 import { createChatBackfill } from "./modules/chatBackfill.js";
 import config from "./config.js";
 import permLevels from "./config.permissionLevels.js";
@@ -640,7 +648,17 @@ client.on('raw', async event => {
 */
 client.on("messageReactionAdd", async (reaction, user) => {
   if (reaction.partial) {
-    await reaction.fetch();
+    try {
+      await reaction.fetch();
+    } catch (e) {
+      client.logger.log(e, "warn");
+      return;
+    }
+  }
+  try {
+    await trackReactionAdd(client, reaction);
+  } catch (e) {
+    client.logger.log(e, "error");
   }
   if (!reaction.message.guild) {
     return;
@@ -663,7 +681,17 @@ client.on("messageReactionAdd", async (reaction, user) => {
 
 client.on("messageReactionRemove", async (reaction, user) => {
   if (reaction.partial) {
-    await reaction.fetch();
+    try {
+      await reaction.fetch();
+    } catch (e) {
+      client.logger.log(e, "warn");
+      return;
+    }
+  }
+  try {
+    await trackReactionRemove(client, reaction);
+  } catch (e) {
+    client.logger.log(e, "error");
   }
   if (!reaction.message.guild) {
     return;
@@ -682,6 +710,38 @@ client.on("messageReactionRemove", async (reaction, user) => {
     client.logger.log(`ran Event ${cmd.help.name}`, "cmd");
     cmd.run(reaction, user);
   });
+});
+
+client.on("messageReactionRemoveEmoji", (reaction) => {
+  try {
+    trackReactionRemoveEmoji(client, reaction);
+  } catch (e) {
+    client.logger.log(e, "error");
+  }
+});
+
+client.on("messageReactionRemoveAll", (message) => {
+  try {
+    trackReactionRemoveAll(client, message);
+  } catch (e) {
+    client.logger.log(e, "error");
+  }
+});
+
+client.on("messageDelete", (message) => {
+  try {
+    trackMessageDelete(client, message);
+  } catch (e) {
+    client.logger.log(e, "error");
+  }
+});
+
+client.on("messageDeleteBulk", (messages, channel) => {
+  try {
+    trackMessageDeleteBulk(client, messages, channel);
+  } catch (e) {
+    client.logger.log(e, "error");
+  }
 });
 
 client.on("interactionCreate", async (interaction) => {

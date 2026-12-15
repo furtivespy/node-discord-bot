@@ -8,12 +8,16 @@
  *   4. Bender's roast of the year (with big topics)
  */
 import { EmbedBuilder } from "discord.js";
-import { fetchTopReactedMessages } from "./wrappedReactions.js";
+import {
+  fetchTopReactedMessages,
+  formatTrackedReactedMessages,
+} from "./wrappedReactions.js";
 import { MAX_ROAST_CHARS, generateWrappedTopicsAndRoast } from "./wrappedRoast.js";
 import {
   analyzeWordsAndCatchphrases,
   listCuratedPhrases,
   queryReactionCandidates,
+  queryTopTrackedReactions,
   queryYearMessages,
   queryYearStats,
   sampleMessagesByMonth,
@@ -367,19 +371,33 @@ async function generateGuildWrapped({
     guildMembersCache,
   });
 
-  const candidates = queryReactionCandidates(db, {
+  const trackedReactions = queryTopTrackedReactions(db, {
     year: resolvedYear,
-    maxCandidates: maxReactionFetches || 40,
+    limit: 5,
   });
 
-  const reactions = await reactionFetcher({
-    guild,
-    candidates,
-    limit: 5,
-    maxFetches: maxReactionFetches || 40,
-    delayMs,
-    logger: client.logger,
-  });
+  let reactions;
+  if (trackedReactions.length > 0) {
+    reactions = await formatTrackedReactedMessages({
+      guild,
+      rows: trackedReactions,
+      delayMs,
+    });
+  } else {
+    const candidates = queryReactionCandidates(db, {
+      year: resolvedYear,
+      maxCandidates: maxReactionFetches || 40,
+    });
+
+    reactions = await reactionFetcher({
+      guild,
+      candidates,
+      limit: 5,
+      maxFetches: maxReactionFetches || 40,
+      delayMs,
+      logger: client.logger,
+    });
+  }
 
   const monthlySamples = sampleMessagesByMonth(db, {
     year: resolvedYear,

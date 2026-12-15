@@ -1,0 +1,530 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import sqlite from "better-sqlite3";
+import Database from "../db/db.js";
+import {
+  formatReactionEmoji,
+  parseEmojiCounts,
+  topEmojisFromCounts,
+  trackMessageDelete,
+  trackMessageDeleteBulk,
+  trackReactionAdd,
+  trackReactionRemove,
+  trackReactionRemoveAll,
+  trackReactionRemoveEmoji,
+} from "../modules/reactionTracker.js";
+import { generateGuildWrapped } from "../modules/wrapped.js";
+import { queryTopTrackedReactions } from "../modules/wrappedStats.js";
+
+let dbSeq = 0;
+
+function createRealGuildDb() {
+  fs.mkdirSync("./data", { recursive: true });
+  const guildId = `test-rx-${process.pid}-${Date.now()}-${dbSeq++}`;
+  const dbPath = `./data/${guildId}.sqlite`;
+  const db = new Database(guildId);
+  return {
+    guildId,
+    db,
+    cleanup() {
+      try {
+        db.db.close();
+      } catch {}
+      for (const suffix of ["", "-wal", "-shm"]) {
+        fs.rmSync(`${dbPath}${suffix}`, { force: true });
+      }
+    },
+  };
+}
+
+function createMockClient({ db, skipChannels = [] } = {}) {
+  const logs = [];
+  return {
+    logs,
+    user: { id: "bot-1" },
+    getDatabase: () => db,
+    getSkipChannels: () => skipChannels,
+    getSettings: () => ({}),
+    getGameData: () => ({}), // No starboard configured
+    logger: {
+      log(msg, level) {
+        logs.push({ msg, level });
+      },
+    },
+  };
+}
+
+function makeMessage({
+  id = "m-1",
+  guildId = "g-1",
+  channelId = "c-1",
+  authorId = "u-1",
+  isBot = false,
+  createdTimestamp = Date.UTC(2026, 5, 15, 12, 0, 0),
+  nsfw = false,
+  parent = null,
+  parentId = null,
+  system = false,
+  reactionsCache = null,
+} = {}) {
+  return {
+    id,
+    guildId,
+    guild: guildId ? { id: guildId } : null,
+    channel: channelId ? { id: channelId, nsfw, parent, parentId } : null,
+    author: { id: authorId, bot: isBot },
+    createdTimestamp,
+    system,
+    partial: false,
+    reactions: {
+      cache: reactionsCache || new Map(),
+    },
+  };
+}
+
+describe("reactionTracker live tracking (FUR-359)", () => {
+  it("tracks reaction add, multi-emoji counts, remove decrement, and deletes row at zero without starboard", async () => {
+    const { db, guildId, cleanup } = createRealGuildDb();
+    try {
+      const client = createMockClient({ db });
+      const message = makeMessage({ id: "m-quiet-1", guildId, channelId: "c-quiet", authorId: "u-1" });
+
+      // Add unicode emoji (count 1 -> 2)
+      assert.equal(
+        await trackReactionAdd(client, { partial: false, message, emoji: { name: "😂" }, count: 1 }),
+        true
+      );
+      assert.equal(
+        await trackReactionAdd(client, { partial: false, message, emoji: { name: "😂" }, count: 2 }),
+        true
+      );
+      // Add custom animated emoji (count 1)
+      assert.equal(
+        await trackReactionAdd(client, {
+          partial: false,
+          message,
+          emoji: { id: "987654321", name: "party", animated: true },
+          count: 1,
+        }),
+        true
+      );
+
+      let row = db.getMessageReaction("m-quiet-1");
+      assert.ok(row);
+      assert.equal(row.guild_id, guildId);
+      assert.equal(row.channel_id, "c-quiet");
+      assert.equal(row.author_id, "u-1");
+      assert.equal(row.is_bot, 0);
+      assert.equal(row.total_count, 3);
+      assert.deepEqual(parseEmojiCounts(row.emoji_counts), {
+        "😂": 2,
+        "<a:party:987654321>": 1,
+      });
+
+      // Remove one unicode reaction (2 -> 1)
+      assert.equal(
+        await trackReactionRemove(client, { partial: false, message, emoji: { name: "😂" }, count: 1 }),
+        true
+      );
+      row = db.getMessageReaction("m-quiet-1");
+      assert.equal(row.total_count, 2);
+      assert.deepEqual(parseEmojiCounts(row.emoji_counts), {
+        "😂": 1,
+        "<a:party:987654321>": 1,
+      });
+
+      // Remove last unicode reaction (1 -> 0)
+      await trackReactionRemove(client, { partial: false, message, emoji: { name: "😂" }, count: 0 });
+      row = db.getMessageReaction("m-quiet-1");
+      assert.equal(row.total_count, 1);
+      assert.deepEqual(parseEmojiCounts(row.emoji_counts), {
+        "<a:party:987654321>": 1,
+      });
+
+      // Remove last custom reaction -> row removed completely
+      await trackReactionRemove(client, {
+        partial: false,
+        message,
+        emoji: { id: "987654321", name: "party", animated: true },
+        count: 0,
+      });
+      assert.equal(db.getMessageReaction("m-quiet-1"), null);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("handles remove-emoji, remove-all, message delete, and bulk delete", async () => {
+    const { db, guildId, cleanup } = createRealGuildDb();
+    try {
+      const client = createMockClient({ db });
+      const m1 = makeMessage({ id: "m-1", guildId });
+      const m2 = makeMessage({ id: "m-2", guildId });
+      const m3 = makeMessage({ id: "m-3", guildId });
+
+      await trackReactionAdd(client, { partial: false, message: m1, emoji: { name: "🔥" }, count: 3 });
+      await trackReactionAdd(client, {
+        partial: false,
+        message: m1,
+        emoji: { id: "555", name: "oldname", animated: false },
+        count: 2,
+      });
+      await trackReactionAdd(client, { partial: false, message: m2, emoji: { name: "👍" }, count: 4 });
+      await trackReactionAdd(client, { partial: false, message: m3, emoji: { name: "🎉" }, count: 5 });
+
+      // Remove-emoji matches custom emoji by ID even if renamed
+      assert.equal(
+        trackReactionRemoveEmoji(client, {
+          message: { id: "m-1", guildId },
+          emoji: { id: "555", name: "renamed", animated: false },
+        }),
+        true
+      );
+      assert.equal(db.getMessageReaction("m-1").total_count, 3);
+      assert.deepEqual(parseEmojiCounts(db.getMessageReaction("m-1").emoji_counts), { "🔥": 3 });
+
+      // Remove-all clears m-1 even on a partial message stub
+      assert.equal(trackReactionRemoveAll(client, { id: "m-1", guildId }), true);
+      assert.equal(db.getMessageReaction("m-1"), null);
+
+      // Single message delete clears m-2
+      assert.equal(trackMessageDelete(client, { id: "m-2", guildId }), true);
+      assert.equal(db.getMessageReaction("m-2"), null);
+
+      // Bulk delete clears remaining m-3
+      const bulkMap = new Map([["m-3", { id: "m-3", guildId }]]);
+      assert.equal(trackMessageDeleteBulk(client, bulkMap, { guildId }), 1);
+      assert.equal(db.getMessageReaction("m-3"), null);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("handles partial reactions and partial messages from before restart", async () => {
+    const { db, guildId, cleanup } = createRealGuildDb();
+    try {
+      const client = createMockClient({ db });
+      const fullMessage = makeMessage({
+        id: "m-old-1",
+        guildId,
+        channelId: "c-general",
+        authorId: "u-old",
+        createdTimestamp: Date.UTC(2026, 2, 10, 8, 0, 0),
+        reactionsCache: new Map([
+          ["😂", { count: 4, emoji: { name: "😂" } }],
+          ["🔥", { count: 1, emoji: { name: "🔥" } }],
+        ]),
+      });
+
+      const partialMessage = {
+        id: "m-old-1",
+        guildId,
+        partial: true,
+        async fetch() {
+          return fullMessage;
+        },
+      };
+
+      const partialReaction = {
+        partial: true,
+        emoji: { name: "🔥" },
+        count: null,
+        message: partialMessage,
+        async fetch() {
+          this.partial = false;
+          this.count = 1;
+          return this;
+        },
+      };
+
+      assert.equal(await trackReactionAdd(client, partialReaction), true);
+      const row = db.getMessageReaction("m-old-1");
+      assert.ok(row);
+      assert.equal(row.total_count, 5);
+      assert.deepEqual(parseEmojiCounts(row.emoji_counts), { "😂": 4, "🔥": 1 });
+
+      // Expected 404 / Unknown Message (10008) on partial fetch returns false cleanly without logging error
+      const deletedPartial = {
+        partial: true,
+        emoji: { name: "🔥" },
+        message: { id: "m-gone", guildId },
+        async fetch() {
+          const err = new Error("Unknown Message");
+          err.code = 10008;
+          throw err;
+        },
+      };
+      assert.equal(await trackReactionAdd(client, deletedPartial), false);
+      assert.equal(client.logs.length, 0);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("enforces archive privacy rules and stores no message content", async () => {
+    const { db, guildId, cleanup } = createRealGuildDb();
+    try {
+      const client = createMockClient({ db, skipChannels: ["c-private"] });
+
+      // Schema check: no content column in message_reactions
+      const columns = db.db.prepare("PRAGMA table_info(message_reactions)").all().map((c) => c.name);
+      assert.ok(!columns.includes("content"), "message_reactions must not store message content");
+
+      const cases = [
+        makeMessage({ id: "m-dm", guildId: null, channelId: "dm-1" }),
+        makeMessage({ id: "m-sys", guildId, system: true }),
+        makeMessage({ id: "m-nsfw", guildId, channelId: "c-nsfw", nsfw: true }),
+        makeMessage({ id: "m-nsfw-thread", guildId, channelId: "t-1", parent: { nsfw: true } }),
+        makeMessage({ id: "m-skip", guildId, channelId: "c-private" }),
+        makeMessage({ id: "m-skip-thread", guildId, channelId: "t-2", parentId: "c-private" }),
+      ];
+
+      for (const message of cases) {
+        const tracked = await trackReactionAdd(client, {
+          partial: false,
+          message,
+          emoji: { name: "🔥" },
+          count: 3,
+        });
+        assert.equal(tracked, false, `expected ${message.id} to be ignored`);
+        assert.equal(db.getMessageReaction(message.id), null);
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("formats emojis and sorts topEmojis deterministically", () => {
+    assert.equal(formatReactionEmoji({ name: "⭐" }), "⭐");
+    assert.equal(formatReactionEmoji({ id: "123", name: "bender", animated: false }), "<:bender:123>");
+    assert.equal(formatReactionEmoji({ id: "123", name: "bender", animated: true }), "<a:bender:123>");
+    assert.deepEqual(topEmojisFromCounts({ "👍": 2, "🔥": 5, "😂": 5, "❤️": 1 }, 3), [
+      { emoji: "🔥", count: 5 },
+      { emoji: "😂", count: 5 },
+      { emoji: "👍", count: 2 },
+    ]);
+  });
+});
+
+describe("Wrapped reading from message_reactions (FUR-359)", () => {
+  it("reads true top messages from message_reactions outside busy windows without live Discord fetches", async () => {
+    const { db, guildId, cleanup } = createRealGuildDb();
+    try {
+      const client = createMockClient({ db });
+      db.setPersonName("u-1", "Real Name Shane");
+
+      // Insert archived messages: a busy burst in March AND a quiet standalone message in August
+      db.insertChatMessage({
+        id: "m-busy-1",
+        channel_id: "c-general",
+        author_id: "u-2",
+        author_name: "Alex",
+        content: "busy window message with moderate reactions",
+        created_at: Date.UTC(2026, 2, 14, 21, 0, 0),
+        is_bot: 0,
+      });
+      db.insertChatMessage({
+        id: "m-quiet-winner",
+        channel_id: "c-quiet",
+        author_id: "u-1",
+        author_name: "shane_archived",
+        content: "legendary quiet-night joke that everyone reacted to",
+        created_at: Date.UTC(2026, 7, 3, 4, 30, 0),
+        is_bot: 0,
+      });
+      db.insertChatMessage({
+        id: "m-2025",
+        channel_id: "c-general",
+        author_id: "u-1",
+        author_name: "shane_archived",
+        content: "last year post should not leak into 2026",
+        created_at: Date.UTC(2025, 11, 25, 12, 0, 0),
+        is_bot: 0,
+      });
+
+      // Track reactions live: quiet message has 12, busy message has 4, bot message has 99, 2025 has 50
+      await trackReactionAdd(client, {
+        partial: false,
+        message: makeMessage({
+          id: "m-quiet-winner",
+          guildId,
+          channelId: "c-quiet",
+          authorId: "u-1",
+          createdTimestamp: Date.UTC(2026, 7, 3, 4, 30, 0),
+        }),
+        emoji: { name: "😂" },
+        count: 8,
+      });
+      await trackReactionAdd(client, {
+        partial: false,
+        message: makeMessage({
+          id: "m-quiet-winner",
+          guildId,
+          channelId: "c-quiet",
+          authorId: "u-1",
+          createdTimestamp: Date.UTC(2026, 7, 3, 4, 30, 0),
+        }),
+        emoji: { name: "🔥" },
+        count: 4,
+      });
+      await trackReactionAdd(client, {
+        partial: false,
+        message: makeMessage({
+          id: "m-busy-1",
+          guildId,
+          channelId: "c-general",
+          authorId: "u-2",
+          createdTimestamp: Date.UTC(2026, 2, 14, 21, 0, 0),
+        }),
+        emoji: { name: "👍" },
+        count: 4,
+      });
+      await trackReactionAdd(client, {
+        partial: false,
+        message: makeMessage({
+          id: "m-bot-99",
+          guildId,
+          channelId: "c-general",
+          authorId: "bot-1",
+          isBot: true,
+          createdTimestamp: Date.UTC(2026, 6, 1, 12, 0, 0),
+        }),
+        emoji: { name: "🤖" },
+        count: 99,
+      });
+      await trackReactionAdd(client, {
+        partial: false,
+        message: makeMessage({
+          id: "m-2025",
+          guildId,
+          channelId: "c-general",
+          authorId: "u-1",
+          createdTimestamp: Date.UTC(2025, 11, 25, 12, 0, 0),
+        }),
+        emoji: { name: "🎉" },
+        count: 50,
+      });
+
+      const tracked = queryTopTrackedReactions(db, { year: 2026, limit: 5 });
+      assert.equal(tracked.length, 2);
+      assert.equal(tracked[0].id, "m-quiet-winner");
+      assert.equal(tracked[0].totalReactions, 12);
+      assert.deepEqual(tracked[0].topEmojis, [
+        { emoji: "😂", count: 8 },
+        { emoji: "🔥", count: 4 },
+      ]);
+      assert.equal(tracked[1].id, "m-busy-1");
+
+      let fallbackCalled = false;
+      const guild = {
+        id: guildId,
+        name: "No Starboard Server",
+        channels: { cache: new Map() },
+        members: { cache: new Map([["u-1", { displayName: "Captain Shane" }]]) },
+      };
+
+      const result = await generateGuildWrapped({
+        client,
+        guild,
+        year: 2026,
+        isPreview: true,
+        delayMs: 0,
+        reactionFetcher: async () => {
+          fallbackCalled = true;
+          return { items: [], fetchedCount: 0, candidateCount: 0 };
+        },
+        roastGenerator: async () => ({ topics: [], roast: "Great year." }),
+      });
+
+      assert.equal(fallbackCalled, false, "expected Wrapped to read message_reactions without live fallback");
+      assert.equal(result.reactions.source, "tracked");
+      assert.equal(result.reactions.fetchedCount, 0);
+      assert.equal(result.reactions.items.length, 2);
+      assert.equal(result.reactions.items[0].id, "m-quiet-winner");
+      assert.equal(result.reactions.items[0].authorName, "Captain Shane");
+
+      const reactionsDesc = result.embeds[1].toJSON().description;
+      assert.match(reactionsDesc, /legendary quiet-night joke/);
+      assert.match(reactionsDesc, /\*\*Captain Shane\*\*/);
+      assert.match(reactionsDesc, /\*\*12\*\* reactions/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("falls back to sampling fetcher with no errors when there is no starboard and no tracked data", async () => {
+    const { db, guildId, cleanup } = createRealGuildDb();
+    try {
+      const client = createMockClient({ db });
+      db.insertChatMessage({
+        id: "m-fallback-1",
+        channel_id: "c-general",
+        author_id: "u-1",
+        author_name: "Will",
+        content: "substantive message in a server with no starboard and no tracked reactions",
+        created_at: Date.UTC(2026, 4, 10, 20, 0, 0),
+        is_bot: 0,
+      });
+
+      let fallbackCalls = 0;
+      const guild = {
+        id: guildId,
+        name: "Legacy Server",
+        channels: { cache: new Map() },
+        members: { cache: new Map() },
+      };
+
+      const result = await generateGuildWrapped({
+        client,
+        guild,
+        year: 2026,
+        isPreview: true,
+        delayMs: 0,
+        reactionFetcher: async ({ candidates }) => {
+          fallbackCalls += 1;
+          assert.equal(candidates.length, 1);
+          assert.equal(candidates[0].id, "m-fallback-1");
+          return {
+            items: [
+              {
+                id: "m-fallback-1",
+                channelId: "c-general",
+                authorId: "u-1",
+                authorName: "Will",
+                content: candidates[0].content,
+                totalReactions: 6,
+                topEmojis: [{ emoji: "🔥", count: 6 }],
+                jumpUrl: `https://discord.com/channels/${guildId}/c-general/m-fallback-1`,
+                createdAt: candidates[0].created_at,
+              },
+            ],
+            fetchedCount: 1,
+            candidateCount: 1,
+          };
+        },
+        roastGenerator: async () => ({ topics: [], roast: "Fallback works." }),
+      });
+
+      assert.equal(fallbackCalls, 1);
+      assert.equal(result.reactions.items.length, 1);
+      assert.equal(result.reactions.items[0].id, "m-fallback-1");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("returns empty array cleanly when querying a legacy SQLite DB without message_reactions", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bender-legacy-rx-"));
+    const sqliteDb = new sqlite(path.join(dir, "guild.sqlite"));
+    try {
+      sqliteDb.exec("CREATE TABLE chat_messages (id TEXT PRIMARY KEY);");
+      assert.deepEqual(queryTopTrackedReactions(sqliteDb, { year: 2026, limit: 5 }), []);
+    } finally {
+      sqliteDb.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

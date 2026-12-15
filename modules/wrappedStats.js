@@ -1,10 +1,12 @@
 /**
  * Year-end Wrapped stats queries, word/phrase analysis, catchphrase counter,
- * and monthly message sampling (FUR-339).
+ * and monthly message sampling (FUR-339, FUR-359).
  *
  * Reads only the calling guild's SQLite database (`chat_messages`, `starboard`,
- * `people`) and guild-scoped curated phrases from `settings.wrapped_phrases`.
+ * `message_reactions`, `people`) and guild-scoped curated phrases from
+ * `settings.wrapped_phrases`.
  */
+import { topEmojisFromCounts } from "./reactionTracker.js";
 
 const MAX_CURATED_PHRASES = 25;
 const MAX_PHRASE_LENGTH = 120;
@@ -204,6 +206,13 @@ const IMAGE_PLACEHOLDER_RE = /\[image:[^\]]*\]/gi;
 
 function rawSqlite(db) {
   return db?.db || db;
+}
+
+function hasTable(sqlite, tableName) {
+  const row = sqlite
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(tableName);
+  return Boolean(row);
 }
 
 function yearBoundsUtc(year = new Date().getUTCFullYear()) {
@@ -766,6 +775,54 @@ function queryReactionCandidates(db, { year, maxCandidates = 40 } = {}) {
   return candidates;
 }
 
+/**
+ * Read top reacted human messages for the target year directly from the live
+ * `message_reactions` table (FUR-359), LEFT JOINed with `chat_messages` for
+ * optional snippet/author metadata. Returns an empty array when the table has
+ * no tracked data for the year (or does not exist in legacy fixtures).
+ */
+function queryTopTrackedReactions(db, { year, limit = 5 } = {}) {
+  const cap = Math.floor(Number(limit));
+  if (!Number.isFinite(cap) || cap <= 0) return [];
+  const sqlite = rawSqlite(db);
+  if (!sqlite || typeof sqlite.prepare !== "function") return [];
+  if (!hasTable(sqlite, "message_reactions")) return [];
+
+  const { startMs, endMs } = yearBoundsUtc(year);
+  const rows = sqlite
+    .prepare(
+      `SELECT mr.message_id AS id,
+              mr.guild_id,
+              mr.channel_id,
+              mr.author_id,
+              mr.created_at,
+              mr.total_count,
+              mr.emoji_counts,
+              cm.author_name,
+              cm.content
+       FROM message_reactions mr
+       LEFT JOIN chat_messages cm ON cm.id = mr.message_id
+       WHERE mr.created_at >= ? AND mr.created_at < ?
+         AND mr.is_bot = 0
+         AND mr.total_count > 0
+       ORDER BY mr.total_count DESC, mr.created_at DESC, mr.message_id ASC
+       LIMIT ?`
+    )
+    .all(startMs, endMs, cap);
+
+  return rows.map((row) => ({
+    id: row.id,
+    guild_id: row.guild_id,
+    channel_id: row.channel_id,
+    author_id: row.author_id,
+    author_name: row.author_name || null,
+    content: String(row.content || "").trim(),
+    created_at: Number(row.created_at || 0),
+    totalReactions: Number(row.total_count || 0),
+    topEmojis: topEmojisFromCounts(row.emoji_counts, 3),
+  }));
+}
+
 function analyzeWordsAndCatchphrases(
   messages,
   {
@@ -1189,6 +1246,7 @@ export {
   normalizePhrase,
   phrasesFuzzyMatch,
   queryReactionCandidates,
+  queryTopTrackedReactions,
   queryYearMessages,
   queryYearStats,
   removeCuratedPhrase,
