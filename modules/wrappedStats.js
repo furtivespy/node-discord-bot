@@ -821,30 +821,6 @@ function isYearFullyTrackedForReactions(db, year) {
 }
 
 /**
- * Return the subset of `messageIds` already present in `message_reactions`
- * so partial-year fallback runs avoid re-fetching already-tracked messages.
- */
-function queryTrackedReactionIds(db, messageIds = []) {
-  const tracked = new Set();
-  if (!Array.isArray(messageIds) || messageIds.length === 0) return tracked;
-  const sqlite = rawSqlite(db);
-  if (!sqlite || typeof sqlite.prepare !== "function") return tracked;
-  if (!hasTable(sqlite, "message_reactions")) return tracked;
-
-  const uniqueIds = [...new Set(messageIds.filter(Boolean).map(String))];
-  if (uniqueIds.length === 0) return tracked;
-
-  const placeholders = uniqueIds.map(() => "?").join(", ");
-  const rows = sqlite
-    .prepare(`SELECT message_id FROM message_reactions WHERE message_id IN (${placeholders})`)
-    .all(...uniqueIds);
-  for (const row of rows) {
-    tracked.add(row.message_id);
-  }
-  return tracked;
-}
-
-/**
  * Read top reacted human messages for the target year directly from the live
  * `message_reactions` table (FUR-359), LEFT JOINed with `chat_messages` for
  * optional snippet/author metadata. Returns an empty array when the table has
@@ -1318,7 +1294,6 @@ export {
   phrasesFuzzyMatch,
   queryReactionCandidates,
   queryTopTrackedReactions,
-  queryTrackedReactionIds,
   queryYearMessages,
   queryYearStats,
   removeCuratedPhrase,
