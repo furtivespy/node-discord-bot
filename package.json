@@ -32,16 +32,16 @@
   "homepage": "https://github.com/furtivespy/node-discord-bot#readme",
   "dependencies": {
     "@bugsnag/js": "^9.1.0",
-    "@discordjs/builders": "^1.15.0",
+    "@discordjs/builders": "^1.16.0",
     "@google/genai": "^3.12.0",
     "ascii-table": "git+https://github.com/belph/ascii-table.git",
     "better-sqlite3": "^13.2.0",
     "canvas": "^3.2.5",
     "chalk": "^6.0.1",
     "cheerio": "^1.2.0",
-    "discord.js": "^14.28.1",
+    "discord.js": "^14.29.0",
     "enmap": "^5.9.10",
-    "fast-xml-parser": "^5.12.1",
+    "fast-xml-parser": "^5.12.2",
     "flip": "^1.0.0",
     "fuse.js": "^7.5.0",
     "he": "^2.0.0",
@@ -64,7 +64,7 @@
     "wtf-plugin-markdown": "^1.0.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.11",
+    "@biomejs/biome": "2.6.12",
     "@flydotio/dockerfile": "^0.7.16"
   },
   "overrides": {
