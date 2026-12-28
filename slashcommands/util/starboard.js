@@ -1,6 +1,6 @@
 import SlashCommand from "../../base/SlashCommand.js";
 import { SlashCommandBuilder } from "@discordjs/builders";
-import { PermissionsBitField, MessageFlags } from "discord.js";
+import { InteractionContextType, PermissionsBitField, MessageFlags } from "discord.js";
 
 const EmptyStarboardData = {
   starboardChannel: undefined,
@@ -24,7 +24,7 @@ class Starboard extends SlashCommand {
       .setName(this.help.name)
       .setDescription(this.help.description)
       .setDefaultMemberPermissions(PermissionsBitField.Flags.Administrator)
-      .setDMPermission(false)
+      .setContexts(InteractionContextType.Guild)
       .addChannelOption((option) =>
         option
           .setName("channel")

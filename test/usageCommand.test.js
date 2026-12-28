@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { PermissionsBitField } from "discord.js";
+import { InteractionContextType, PermissionsBitField } from "discord.js";
 import Usage, { canViewUsage } from "../slashcommands/util/usage.js";
 import { createUsagePulse, FEATURE_EVENTS } from "../modules/usagePulse.js";
 import { createGeminiAI } from "../modules/geminiai.js";
@@ -60,7 +60,8 @@ describe("/usage command", () => {
     assert.equal(cmd.help.category, "admin");
     const json = cmd.data.toJSON();
     assert.ok(json.default_member_permissions);
-    assert.equal(json.dm_permission, false);
+    assert.deepEqual(json.contexts, [InteractionContextType.Guild]);
+    assert.equal(json.dm_permission, undefined);
     assert.ok((json.options || []).some((o) => o.name === "all"));
   });
 

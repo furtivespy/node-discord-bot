@@ -1,6 +1,6 @@
 import SlashCommand from "../../base/SlashCommand.js";
 import { SlashCommandBuilder } from "@discordjs/builders";
-import { EmbedBuilder, PermissionsBitField, MessageFlags } from "discord.js";
+import { EmbedBuilder, InteractionContextType, PermissionsBitField, MessageFlags } from "discord.js";
 import {
   canViewHealth,
   collectAllGuildHealth,
@@ -26,7 +26,7 @@ class Status extends SlashCommand {
       .setName(this.help.name)
       .setDescription(this.help.description)
       .setDefaultMemberPermissions(PermissionsBitField.Flags.Administrator)
-      .setDMPermission(false)
+      .setContexts(InteractionContextType.Guild)
       .addBooleanOption((option) =>
         option
           .setName("all")

@@ -1,6 +1,6 @@
 import SlashCommand from "../../base/SlashCommand.js";
 import { SlashCommandBuilder } from "@discordjs/builders";
-import { PermissionsBitField, MessageFlags } from "discord.js";
+import { InteractionContextType, PermissionsBitField, MessageFlags } from "discord.js";
 import { isBotAdmin, splitDiscordMessages } from "../../modules/guildConfigOverview.js";
 import { formatAllGuildsUsageText, formatGuildUsageText } from "../../modules/usagePulse.js";
 import { qaUnlockAdminCommandsEnabled } from "../../modules/qaUnlock.js";
@@ -41,7 +41,7 @@ class Usage extends SlashCommand {
       .setName(this.help.name)
       .setDescription(this.help.description)
       .setDefaultMemberPermissions(PermissionsBitField.Flags.Administrator)
-      .setDMPermission(false)
+      .setContexts(InteractionContextType.Guild)
       .addBooleanOption((option) =>
         option
           .setName("all")

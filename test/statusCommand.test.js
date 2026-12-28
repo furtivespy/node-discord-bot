@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { Collection, PermissionsBitField } from "discord.js";
+import { Collection, InteractionContextType, PermissionsBitField } from "discord.js";
 import Status, { canViewHealth } from "../slashcommands/util/status.js";
 import { createImageGenProbe, rememberSlashRegistration } from "../modules/guildHealth.js";
 import { createUsagePulse, FEATURE_EVENTS } from "../modules/usagePulse.js";
@@ -119,7 +119,8 @@ describe("/status command", () => {
     assert.equal(cmd.help.category, "admin");
     const json = cmd.data.toJSON();
     assert.ok(json.default_member_permissions);
-    assert.equal(json.dm_permission, false);
+    assert.deepEqual(json.contexts, [InteractionContextType.Guild]);
+    assert.equal(json.dm_permission, undefined);
     assert.ok((json.options || []).some((o) => o.name === "all"));
   });
 

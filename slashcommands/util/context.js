@@ -5,6 +5,7 @@ import {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
+  InteractionContextType,
   MessageFlags,
   PermissionsBitField,
 } from "discord.js";
@@ -141,7 +142,7 @@ class Context extends SlashCommand {
     this.data = new SlashCommandBuilder()
       .setName(this.help.name)
       .setDescription(this.help.description)
-      .setDMPermission(false)
+      .setContexts(InteractionContextType.Guild)
       .setDefaultMemberPermissions(PermissionsBitField.Flags.Administrator);
     addPackUrlSubcommand(this.data, "attach", "Attach a published CSV/context URL for this server");
     addPackUrlSubcommand(this.data, "set", "Set this server's published CSV/context URL (stored secret)");

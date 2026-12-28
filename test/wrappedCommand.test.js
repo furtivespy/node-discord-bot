@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import sqlite from "better-sqlite3";
-import { PermissionsBitField } from "discord.js";
+import { InteractionContextType, PermissionsBitField } from "discord.js";
 import Wrapped, { botCanPostInChannel } from "../slashcommands/util/wrapped.js";
 import { buildReactionsEmbed, buildWrappedEmbeds, embedCharCount } from "../modules/wrapped.js";
 import { assertEphemeral } from "./assertEphemeral.js";
@@ -166,7 +166,8 @@ describe("/wrapped command", () => {
     const cmd = new Wrapped(mockClient());
     const json = cmd.data.toJSON();
     assert.equal(json.name, "wrapped");
-    assert.equal(json.dm_permission, false);
+    assert.deepEqual(json.contexts, [InteractionContextType.Guild]);
+    assert.equal(json.dm_permission, undefined);
     assert.equal(json.default_member_permissions, String(PermissionsBitField.Flags.Administrator));
     const names = json.options.map((o) => o.name);
     assert.deepEqual(names, ["preview", "post", "phrase"]);

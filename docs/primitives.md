@@ -16,7 +16,7 @@ Per-guild SQLite databases (`data/<guildId>.sqlite` locally, `/data/<guildId>.sq
 
 Slash command classes loaded dynamically via `klaw` from `slashcommands/<area>/`, registered on startup with optional QA admin unlock, and surfaced automatically in `/help`.
 
-- Code: `base/SlashCommand.js`, `slashcommands/`, `modules/helpCatalog.js`, `modules/guildHelpFeatures.js`, `modules/qaUnlock.js`, `modules/interactionCallback.js`, `BenderBot.js`
+- Code: `base/SlashCommand.js`, `slashcommands/`, `modules/helpCatalog.js`, `modules/guildHelpFeatures.js`, `modules/qaUnlock.js`, `modules/interactionCallback.js`, `modules/DiscordV2.js`, `BenderBot.js`
 - ADRs: [0002](adr/0002-pr-scope-and-approved-design.md), [0003](adr/0003-agent-defaults-to-no.md)
 - Notes: Renaming a command or option, or changing permissions, is a user contract change (high risk / hesitate). Never add prefix-era (`!command`) docs to user-facing help. Keep the generated [Feature Map](feature-map/INDEX.md) and [notes.md](feature-map/notes.md) in sync.
 
