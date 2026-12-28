@@ -1,4 +1,8 @@
-import { ApplicationCommandOptionType, PermissionsBitField } from "discord.js";
+import {
+  ApplicationCommandOptionType,
+  InteractionContextType,
+  PermissionsBitField,
+} from "discord.js";
 import {
   collectCommandIds,
   collectHelpFeatures,
@@ -115,7 +119,11 @@ function commandIsAdmin(cmd) {
 }
 
 function commandAllowsDm(cmd) {
-  return commandJson(cmd).dm_permission !== false;
+  const json = commandJson(cmd);
+  if (Array.isArray(json.contexts)) {
+    return json.contexts.includes(InteractionContextType.BotDM);
+  }
+  return json.dm_permission !== false;
 }
 
 function viewerFromInteraction(interaction, client) {
@@ -420,6 +428,7 @@ export {
   OVERVIEW_ID,
   categoryIdFor,
   categoryMeta,
+  commandAllowsDm,
   commandIsAdmin,
   commandIsNsfw,
   listHelpCommands,

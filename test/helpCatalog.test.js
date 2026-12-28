@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import klaw from "klaw";
-import { Collection } from "discord.js";
+import { Collection, InteractionContextType } from "discord.js";
 import {
+  commandAllowsDm,
   listHelpCommands,
   resolveHelpView,
   formatCommandDetails,
@@ -342,5 +343,57 @@ describe("help catalog", () => {
     assert.ok(text.includes("/wiki"));
     assert.ok(text.includes("/setpersonality"));
     assert.ok(view.embed.footer.text.includes("Live slash commands only"));
+  });
+
+  it("hides guild-only commands in DMs via contexts and keeps legacy dm_permission working", () => {
+    const dmAdmin = listHelpCommands(slashcommands, {
+      inGuild: false,
+      nsfwChannel: false,
+      isAdmin: true,
+      isOwner: true,
+    }).map((c) => c.help.name);
+
+    for (const guildOnly of ["context", "status", "starboard", "usage", "wrapped"]) {
+      assert.ok(!dmAdmin.includes(guildOnly), `/${guildOnly} should be hidden in DMs`);
+      const json = slashcommands.get(guildOnly).data.toJSON();
+      assert.deepEqual(json.contexts, [InteractionContextType.Guild]);
+      assert.equal(json.dm_permission, undefined);
+    }
+
+    assert.ok(dmAdmin.includes("help"));
+    assert.ok(dmAdmin.includes("wiki"));
+    assert.ok(dmAdmin.includes("roll"));
+
+    assert.equal(
+      commandAllowsDm({ data: { toJSON: () => ({ contexts: [InteractionContextType.Guild] }) } }),
+      false
+    );
+    assert.equal(
+      commandAllowsDm({
+        data: {
+          toJSON: () => ({
+            contexts: [InteractionContextType.Guild, InteractionContextType.BotDM],
+          }),
+        },
+      }),
+      true
+    );
+    assert.equal(
+      commandAllowsDm({ data: { toJSON: () => ({ dm_permission: false }) } }),
+      false
+    );
+    assert.equal(
+      commandAllowsDm({ data: { toJSON: () => ({ name: "ping" }) } }),
+      true
+    );
+
+    for (const cmd of slashcommands.values()) {
+      const json = typeof cmd.data?.toJSON === "function" ? cmd.data.toJSON() : cmd.data;
+      assert.notEqual(
+        json?.dm_permission,
+        false,
+        `/${cmd.help.name} should use .setContexts(InteractionContextType.Guild) instead of .setDMPermission(false)`
+      );
+    }
   });
 });

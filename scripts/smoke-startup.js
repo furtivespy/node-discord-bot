@@ -7,6 +7,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { InteractionContextType } from 'discord.js'
 import klaw from 'klaw'
 import Database from '../db/db.js'
 import Markov from '../slashcommands/fun/markov.js'
@@ -143,7 +144,12 @@ async function main() {
     assert(usage, '/usage module did not load')
     assert(usage.data?.name === 'usage', 'slash payload name is not usage')
     assert(usage.data?.default_member_permissions, '/usage should be admin-only')
-    assert(usage.data?.dm_permission === false, '/usage should be guild-only')
+    assert(
+      Array.isArray(usage.data?.contexts) &&
+        usage.data.contexts.length === 1 &&
+        usage.data.contexts[0] === InteractionContextType.Guild,
+      '/usage should be guild-only'
+    )
     const allOpt = (usage.data.options || []).find((o) => o.name === 'all')
     assert(allOpt, '/usage missing all option')
     pass('slash command load + /usage schema')
@@ -156,7 +162,12 @@ async function main() {
     assert(status, '/status module did not load')
     assert(status.data?.name === 'status', 'slash payload name is not status')
     assert(status.data?.default_member_permissions, '/status should be admin-only')
-    assert(status.data?.dm_permission === false, '/status should be guild-only')
+    assert(
+      Array.isArray(status.data?.contexts) &&
+        status.data.contexts.length === 1 &&
+        status.data.contexts[0] === InteractionContextType.Guild,
+      '/status should be guild-only'
+    )
     const statusAll = (status.data.options || []).find((o) => o.name === 'all')
     assert(statusAll, '/status missing all option')
     pass('slash command load + /status schema')

@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Collection, MessageFlags, PermissionsBitField } from "discord.js";
 import Database from "../../db/db.js";
+import { extractV2Text, hasComponentsV2Flag } from "../../modules/DiscordV2.js";
 import { loadCommands } from "./featureMap.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -47,6 +48,8 @@ function summarizePayload(kind, payload, { defaultEphemeral = false } = {}) {
       kind,
       text: payload,
       embeds: [],
+      componentsText: [],
+      isComponentsV2: false,
       visibility: defaultEphemeral ? "ephemeral" : "public",
       components: 0,
       files: 0,
@@ -56,6 +59,8 @@ function summarizePayload(kind, payload, { defaultEphemeral = false } = {}) {
     kind,
     text: payload?.content ?? null,
     embeds: (payload?.embeds || []).map(embedPlainText).filter(Boolean),
+    componentsText: extractV2Text(payload?.components),
+    isComponentsV2: hasComponentsV2Flag(payload),
     visibility: defaultEphemeral || isEphemeral(payload) ? "ephemeral" : "public",
     components: payload?.components?.length ?? 0,
     files: payload?.files?.length ?? 0,
@@ -179,20 +184,42 @@ function createFakeInteraction(options = {}) {
     interactionExtras = {},
   } = options;
 
-  const calls = { reply: [], editReply: [], followUp: [], messageEdit: [] };
+  const calls = { reply: [], editReply: [], followUp: [], channelSend: [], messageEdit: [] };
   const state = { deferredEphemeral: false };
   const createdTimestamp = Date.now();
-  const message = {
-    id: "control-message-1",
-    createdTimestamp: createdTimestamp + 15,
-    async edit(payload) {
-      calls.messageEdit.push(payload);
-      return this;
-    },
-    createMessageComponentCollector() {
-      return { on() {}, stop() {} };
-    },
+  let nextMessageId = 1;
+  const makeFakeMessage = () => {
+    const id = `control-message-${nextMessageId++}`;
+    return {
+      id,
+      url: `https://discord.com/channels/${guild?.id ?? "@me"}/${channel?.id ?? "control-channel"}/${id}`,
+      createdTimestamp: createdTimestamp + 15,
+      async edit(payload) {
+        calls.messageEdit.push(payload);
+        return this;
+      },
+      createMessageComponentCollector() {
+        return { on() {}, stop() {} };
+      },
+    };
   };
+  const message = makeFakeMessage();
+
+  const channelObj = channel
+    ? {
+        ...channel,
+        send:
+          typeof channel.send === "function"
+            ? async (payload) => {
+                calls.channelSend.push(payload);
+                return channel.send(payload);
+              }
+            : async (payload) => {
+                calls.channelSend.push(payload);
+                return makeFakeMessage();
+              },
+      }
+    : null;
 
   const memberPermissions = new PermissionsBitField(
     isAdmin ? [PermissionsBitField.Flags.Administrator] : []
@@ -206,8 +233,8 @@ function createFakeInteraction(options = {}) {
     user,
     member: guild ? { id: user.id, user, permissions: memberPermissions } : null,
     memberPermissions,
-    channel,
-    channelId: channel ? channel.id : null,
+    channel: channelObj,
+    channelId: channelObj ? channelObj.id : null,
     deferred: false,
     replied: false,
     options: {
@@ -369,6 +396,7 @@ async function runFixtureFile(filePath) {
           summarizePayload("editReply", p, { defaultEphemeral: state.deferredEphemeral })
         ),
         ...calls.followUp.map((p) => summarizePayload("followUp", p)),
+        ...calls.channelSend.map((p) => summarizePayload("channelSend", p)),
         ...calls.messageEdit.map((p) => summarizePayload("messageEdit", p)),
       ];
 
@@ -405,6 +433,7 @@ function allText(results) {
     for (const rep of r.replies) {
       if (rep.text) chunks.push(rep.text);
       for (const e of rep.embeds) chunks.push(e);
+      for (const c of rep.componentsText || []) chunks.push(c);
     }
   }
   return chunks.join("\n");
@@ -421,7 +450,14 @@ function formatSummary(summary) {
     for (const e of r.embeds) {
       lines.push(`    [embed] ${e.replace(/\n/g, "\n            ")}`);
     }
-    if (r.components) lines.push(`    (${r.components} component row(s))`);
+    for (const c of r.componentsText || []) {
+      lines.push(`    [v2] ${c.replace(/\n/g, "\n         ")}`);
+    }
+    if (r.components) {
+      lines.push(
+        `    (${r.components} ${r.isComponentsV2 ? "v2 component(s)" : "component row(s)"})`
+      );
+    }
     if (r.files) lines.push(`    (${r.files} file(s))`);
   }
   for (const entry of summary.logged) {

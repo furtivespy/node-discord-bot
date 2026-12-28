@@ -3,8 +3,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { MessageFlags } from "discord.js";
 import {
+  ComponentType,
+  ContainerBuilder,
+  EmbedBuilder,
+  MessageFlags,
+  SectionBuilder,
+  TextDisplayBuilder,
+} from "discord.js";
+import {
+  allText,
   createFakeInteraction,
   createMapStore,
   formatSummary,
@@ -155,5 +163,137 @@ describe("scripts/control/execute", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("extracts and formats Components V2 text including nested Container, Section, TextDisplay, and Collapsible while keeping legacy embeds working", () => {
+    const v2Payload = {
+      flags: MessageFlags.IsComponentsV2,
+      components: [
+        new ContainerBuilder().addTextDisplayComponents(
+          new TextDisplayBuilder().setContent("Top container heading")
+        ),
+        new SectionBuilder()
+          .addTextDisplayComponents(new TextDisplayBuilder().setContent("Section summary text"))
+          .setButtonAccessory((btn) => btn.setCustomId("v2-btn").setLabel("Details").setStyle(1)),
+        {
+          type: ComponentType.Container,
+          components: [
+            {
+              type: ComponentType.Collapsible,
+              items: [
+                {
+                  label: "Collapsible header",
+                  description: "Collapsible subtext",
+                  components: [
+                    {
+                      type: ComponentType.TextDisplay,
+                      content: "Hidden collapsible body",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const legacyPayload = {
+      embeds: [
+        new EmbedBuilder()
+          .setTitle("Legacy Embed Title")
+          .setDescription("Legacy embed body")
+          .setFooter({ text: "Legacy footer" }),
+      ],
+    };
+
+    const v2Summary = summarizePayload("reply", v2Payload);
+    assert.equal(v2Summary.isComponentsV2, true);
+    assert.deepEqual(v2Summary.componentsText, [
+      "Top container heading",
+      "Section summary text",
+      "Collapsible header",
+      "Collapsible subtext",
+      "Hidden collapsible body",
+    ]);
+
+    const legacySummary = summarizePayload("reply", legacyPayload);
+    assert.equal(legacySummary.isComponentsV2, false);
+    assert.deepEqual(legacySummary.componentsText, []);
+    assert.match(legacySummary.embeds[0], /Legacy Embed Title/);
+    assert.match(legacySummary.embeds[0], /Legacy embed body/);
+
+    const combined = allText([
+      { command: "/test", replies: [v2Summary, legacySummary], logged: [] },
+    ]);
+    assert.ok(combined.includes("Top container heading"));
+    assert.ok(combined.includes("Section summary text"));
+    assert.ok(combined.includes("Collapsible header"));
+    assert.ok(combined.includes("Collapsible subtext"));
+    assert.ok(combined.includes("Hidden collapsible body"));
+    assert.ok(combined.includes("Legacy Embed Title"));
+
+    const formatted = formatSummary({
+      command: "/test",
+      replies: [v2Summary, legacySummary],
+      logged: [],
+    });
+    assert.match(formatted, /\[v2\] Top container heading/);
+    assert.match(formatted, /\[v2\] Hidden collapsible body/);
+    assert.match(formatted, /3 v2 component\(s\)/);
+    assert.match(formatted, /\[embed\] Legacy Embed Title/);
+  });
+
+  it("captures channel.send posts and message edits for both replies and channel messages", async () => {
+    const { interaction, calls } = createFakeInteraction();
+
+    const replyMsg = await interaction.reply({
+      flags: MessageFlags.IsComponentsV2,
+      components: [
+        { type: ComponentType.TextDisplay, content: "Initial V2 reply" },
+      ],
+    });
+    await replyMsg.edit({
+      flags: MessageFlags.IsComponentsV2,
+      components: [
+        { type: ComponentType.TextDisplay, content: "Edited V2 reply" },
+      ],
+    });
+
+    const channelMsg = await interaction.channel.send({
+      flags: MessageFlags.IsComponentsV2,
+      components: [
+        {
+          type: ComponentType.Collapsible,
+          items: [
+            {
+              label: "Channel collapsible",
+              components: [
+                { type: ComponentType.TextDisplay, content: "Posted in channel" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    await channelMsg.edit({
+      flags: MessageFlags.IsComponentsV2,
+      components: [
+        { type: ComponentType.TextDisplay, content: "Edited channel post" },
+      ],
+    });
+
+    const replies = [
+      ...calls.reply.map((p) => summarizePayload("reply", p)),
+      ...calls.channelSend.map((p) => summarizePayload("channelSend", p)),
+      ...calls.messageEdit.map((p) => summarizePayload("messageEdit", p)),
+    ];
+    const text = allText([{ command: "/demo", replies, logged: [] }]);
+
+    assert.ok(text.includes("Initial V2 reply"));
+    assert.ok(text.includes("Edited V2 reply"));
+    assert.ok(text.includes("Channel collapsible"));
+    assert.ok(text.includes("Posted in channel"));
+    assert.ok(text.includes("Edited channel post"));
   });
 });

@@ -9,7 +9,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ApplicationCommandOptionType, PermissionsBitField } from "discord.js";
+import {
+  ApplicationCommandOptionType,
+  InteractionContextType,
+  PermissionsBitField,
+} from "discord.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..", "..");
@@ -70,7 +74,12 @@ function permissionSummary(command, json) {
     }
   }
   if (!parts.length) parts.push("User");
-  if (json.dm_permission === false) parts.push("guild-only");
+  const guildOnly =
+    json.dm_permission === false ||
+    (Array.isArray(json.contexts) &&
+      json.contexts.length === 1 &&
+      json.contexts[0] === InteractionContextType.Guild);
+  if (guildOnly) parts.push("guild-only");
   if (command.conf?.hidden) parts.push("hidden");
   return parts.join(", ");
 }

@@ -1,6 +1,6 @@
 import SlashCommand from "../../base/SlashCommand.js";
 import { SlashCommandBuilder } from "@discordjs/builders";
-import { ChannelType, MessageFlags, PermissionsBitField } from "discord.js";
+import { ChannelType, InteractionContextType, MessageFlags, PermissionsBitField } from "discord.js";
 import { isBotAdmin, splitDiscordMessages } from "../../modules/guildConfigOverview.js";
 import { qaUnlockAdminCommandsEnabled } from "../../modules/qaUnlock.js";
 import { generateGuildWrapped } from "../../modules/wrapped.js";
@@ -58,7 +58,7 @@ class Wrapped extends SlashCommand {
     this.data = new SlashCommandBuilder()
       .setName(this.help.name)
       .setDescription(this.help.description)
-      .setDMPermission(false)
+      .setContexts(InteractionContextType.Guild)
       .setDefaultMemberPermissions(PermissionsBitField.Flags.Administrator)
       .addSubcommand((subcommand) =>
         subcommand
