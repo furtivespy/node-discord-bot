@@ -1,8 +1,10 @@
+import { MessageFlags, SlashCommandBuilder } from "discord.js";
 import SlashCommand from "../../base/SlashCommand.js";
+import {
+  GetBookComponents,
+  buildBookErrorComponents,
+} from "../../modules/openLibrary.js";
 
-import { SlashCommandBuilder } from "discord.js";
-
-import {GetBookEmbed} from '../../modules/openLibrary.js';
 class Books extends SlashCommand {
   constructor(client) {
     super(client, {
@@ -20,24 +22,39 @@ class Books extends SlashCommand {
           .setName("book")
           .setDescription("Book info to search for")
           .setRequired(true)
-      )
+      );
   }
 
   async execute(interaction) {
-  //try {
-    let search = interaction.options.getString("book");
-    
+    const search = interaction.options.getString("book");
+    try {
       await interaction.deferReply();
 
-      let bookEmbed = await GetBookEmbed(search)
+      const { components } = await GetBookComponents(search);
 
       await interaction.editReply({
-        embeds: [bookEmbed],
+        components,
+        flags: MessageFlags.IsComponentsV2,
       });
-    
-  // } catch (e) {
-  //   this.client.logger.log(e, "error");
-  //}
+    } catch (e) {
+      this.client.logger.log(e, "error");
+      const components = buildBookErrorComponents();
+      if (interaction.deferred || interaction.replied) {
+        await interaction
+          .editReply({
+            components,
+            flags: MessageFlags.IsComponentsV2,
+          })
+          .catch(() => {});
+      } else {
+        await interaction
+          .reply({
+            components,
+            flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+          })
+          .catch(() => {});
+      }
+    }
   }
 }
 
