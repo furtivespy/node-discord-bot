@@ -9,17 +9,23 @@ import {
   TextDisplayBuilder,
 } from "discord.js";
 import {
+  MAX_BUTTON_URL_LENGTH,
   MAX_COLLAPSIBLE_DESCRIPTION,
   MAX_COLLAPSIBLE_LABEL,
   MAX_MESSAGE_FILES,
   MAX_V2_COMPONENTS,
   MAX_V2_TEXT_CHARS,
   allocateTextBudgets,
+  buildV2Payload,
   countV2Components,
   countV2TextDisplayChars,
+  escapeMarkdownUrl,
   extractV2Text,
+  formatMarkdownLink,
   hasComponentsV2Flag,
+  isButtonUrl,
   isHttpUrl,
+  sanitizeLinkLabel,
   toPlainComponent,
   truncateLines,
   truncateText,
@@ -185,5 +191,23 @@ describe("modules/DiscordV2", () => {
     assert.equal(isHttpUrl("not a url"), false);
     assert.equal(isHttpUrl(""), false);
     assert.equal(isHttpUrl(null), false);
+  });
+
+  it("enforces button URL length, escapes markdown URLs, and builds safe V2 payloads", () => {
+    assert.equal(MAX_BUTTON_URL_LENGTH, 512);
+    assert.equal(isButtonUrl("https://example.com/ok"), true);
+    assert.equal(isButtonUrl(`https://example.com/${"a".repeat(500)}`), false);
+    assert.equal(
+      escapeMarkdownUrl("https://en.wikipedia.org/wiki/Mercury_(planet)"),
+      "https://en.wikipedia.org/wiki/Mercury_%28planet%29"
+    );
+    assert.equal(sanitizeLinkLabel("[[[]]]", 50, "Fallback"), "Fallback");
+    assert.equal(
+      formatMarkdownLink("Mercury (planet)", "https://en.wikipedia.org/wiki/Mercury_(planet)"),
+      "[Mercury (planet)](https://en.wikipedia.org/wiki/Mercury_%28planet%29)"
+    );
+    const payload = buildV2Payload([], { extraFlags: MessageFlags.Ephemeral });
+    assert.deepEqual(payload.allowedMentions, { parse: [] });
+    assert.equal(hasComponentsV2Flag(payload), true);
   });
 });

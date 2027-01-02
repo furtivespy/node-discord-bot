@@ -11,7 +11,7 @@ NASA Astronomy Picture of the Day
 - Source: `slashcommands/info/astro.js`
 - Category: info
 - Permission: User
-- Tests: none
+- Tests: `test/lookupCommandsV2.test.js`
 
 ## /backfill
 
@@ -58,7 +58,7 @@ Look up a book on Open Library
 - Source: `slashcommands/info/books.js`
 - Category: info
 - Permission: User
-- Tests: none
+- Tests: `test/lookupCommandsV2.test.js`
 
 ## /butts
 
@@ -196,7 +196,7 @@ When can I get my next MCU fix?
 - Source: `slashcommands/info/mcu.js`
 - Category: info
 - Permission: User
-- Tests: none
+- Tests: `test/lookupCommandsV2.test.js`
 
 ## /people
 
@@ -344,7 +344,7 @@ Look up an Urban Dictionary definition
 - Source: `slashcommands/info/urban.js`
 - Category: info
 - Permission: User
-- Tests: none
+- Tests: `test/lookupCommandsV2.test.js`
 
 ## /usage
 
@@ -362,7 +362,7 @@ Look up a wikipedia article
 - Source: `slashcommands/info/wiki.js`
 - Category: info
 - Permission: User
-- Tests: none
+- Tests: `test/lookupCommandsV2.test.js`
 
 ## /wrapped
 
