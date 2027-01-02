@@ -46,7 +46,8 @@ class BGG extends SlashCommand {
           await BoardGameGeek.Search(search, this.client.config.BGGToken)
         );
       } else {
-        if (!search || Number.isNaN(Number(search))) {
+        const gameId = search?.trim();
+        if (!gameId || !/^\d+$/.test(gameId)) {
           await interaction.reply({
             content: "Please choose from the available options",
             flags: MessageFlags.Ephemeral,
@@ -59,7 +60,7 @@ class BGG extends SlashCommand {
         const ephemeral = BoardGameGeek.isEphemeral(details);
         await interaction.deferReply(ephemeral ? { flags: MessageFlags.Ephemeral } : {});
 
-        const bgg = await BoardGameGeek.CreateAndLoad(search, this.client, interaction);
+        const bgg = await BoardGameGeek.CreateAndLoad(gameId, this.client, interaction);
         await bgg.LoadComponentsV2(details);
 
         const replyFlags = ephemeral
@@ -70,6 +71,7 @@ class BGG extends SlashCommand {
           components: bgg.components,
           files: bgg.attachments,
           flags: replyFlags,
+          allowedMentions: { parse: [] },
         });
       }
     } catch (e) {
@@ -79,6 +81,7 @@ class BGG extends SlashCommand {
           await interaction.editReply({
             content:
               "Something went wrong looking up that game on BoardGameGeek. Please try again.",
+            allowedMentions: { parse: [] },
           });
         }
       } catch {

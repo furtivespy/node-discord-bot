@@ -391,4 +391,41 @@ describe("BoardGameGeek Components V2 layout", () => {
     const awardsText = getItemText(items.find((i) => i.label === "Awards & Honors"));
     assert.match(awardsText, /… and \d+ more$/);
   });
+
+  it("renders expansions without valid objectid as plain text instead of broken links", async () => {
+    const bgg = new BoardGameGeek("13", { config: {} }, {});
+    await bgg.LoadBggData(xmlFetch(fixture("boardgame-multi-name.xml")));
+    delete bgg.gameInfo.image;
+    bgg.gameInfo.boardgameexpansion = [
+      { text: "Promo Pack Without ID" },
+      { text: "Valid Expansion", objectid: "926" },
+    ];
+
+    await bgg.LoadComponentsV2(BoardGameGeek.DetailsEnum.ALL);
+    const items = getCollapsibleItems(getContainerJson(bgg));
+    const expText = getItemText(items.find((i) => i.label === "Expansions"));
+    assert.equal(
+      expText,
+      "• Promo Pack Without ID\n• [Valid Expansion](https://boardgamegeek.com/boardgame/926)"
+    );
+  });
+
+  it("rejects non-OK HTTP responses and XML error payloads in LoadBggData", async () => {
+    const bggHttpErr = new BoardGameGeek("999999", { config: {} }, {});
+    await assert.rejects(
+      () => bggHttpErr.LoadBggData(async () => ({ ok: false, status: 503, text: async () => "" })),
+      /status 503/
+    );
+
+    const bggXmlErr = new BoardGameGeek("999999", { config: {} }, {});
+    await assert.rejects(
+      () =>
+        bggXmlErr.LoadBggData(
+          xmlFetch(
+            `<?xml version="1.0" encoding="utf-8"?><boardgames><boardgame><error message="Item not found"/></boardgame></boardgames>`
+          )
+        ),
+      /Item not found/
+    );
+  });
 });

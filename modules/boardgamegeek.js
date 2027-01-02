@@ -24,7 +24,6 @@ import {
   MAX_V2_TEXT_CHARS,
   allocateTextBudgets,
   countV2Components,
-  countV2TextDisplayChars,
   truncateText,
 } from "./DiscordV2.js";
 
@@ -70,11 +69,6 @@ class BoardGameGeek {
     this.components = [];
     this.attachments = [];
   }
-
-  static MAX_V2_TEXT_CHARS = MAX_V2_TEXT_CHARS;
-  static MAX_V2_COMPONENTS = MAX_V2_COMPONENTS;
-  static countV2Components = countV2Components;
-  static countV2TextDisplayChars = countV2TextDisplayChars;
 
   static async CreateAndLoad(gameId, discordClient, interaction) {
     const bgg = new BoardGameGeek(gameId, discordClient, interaction);
@@ -141,8 +135,19 @@ class BoardGameGeek {
       `https://api.geekdo.com/xmlapi/boardgame/${this.gameId}?stats=1`,
       { headers }
     );
+    if (!gameInfoResp.ok) {
+      throw new Error(`BGG API request failed with status ${gameInfoResp.status}`);
+    }
     const text = await gameInfoResp.text();
-    this.gameInfo = parseBggDetailsXml(text).boardgames.boardgame;
+    const boardgame = parseBggDetailsXml(text)?.boardgames?.boardgame;
+    if (!boardgame || boardgame.error) {
+      const errorMsg =
+        typeof boardgame?.error === "string"
+          ? boardgame.error
+          : boardgame?.error?.message || "Game not found";
+      throw new Error(`BGG lookup failed for game ${this.gameId}: ${errorMsg}`);
+    }
+    this.gameInfo = boardgame;
 
     const rawName = Array.isArray(this.gameInfo.name)
       ? (find(this.gameInfo.name, { primary: "true" }) || this.gameInfo.name[0])?.text
@@ -304,7 +309,11 @@ class BoardGameGeek {
     const shown = take(valid, 10);
     const lines = shown.map((d) => {
       const label = decode(String(d.text)).trim();
-      const url = `https://boardgamegeek.com/boardgame/${d.objectid}`;
+      const objectId = d.objectid !== undefined && d.objectid !== null ? String(d.objectid).trim() : "";
+      if (!/^\d+$/.test(objectId)) {
+        return `• ${truncateText(label, 120)}`;
+      }
+      const url = `https://boardgamegeek.com/boardgame/${objectId}`;
       return `• ${formatMarkdownLink(label, url, 120)}`;
     });
     return {

@@ -88,6 +88,7 @@ describe("/bgg details visibility and Components V2 reply", () => {
     assert.equal(edit.content, undefined);
     assert.equal(edit.embeds, undefined);
     assert.equal(edit.components.length, 1);
+    assert.deepEqual(edit.allowedMentions, { parse: [] });
     assert.deepEqual(loadedDetails, [BoardGameGeek.DetailsEnum.ALL]);
   });
 
@@ -104,6 +105,7 @@ describe("/bgg details visibility and Components V2 reply", () => {
     assert.equal(edit.content, undefined);
     assert.equal(edit.embeds, undefined);
     assert.equal(edit.components.length, 1);
+    assert.deepEqual(edit.allowedMentions, { parse: [] });
     assert.deepEqual(loadedDetails, ["allephemeral"]);
   });
 
@@ -121,14 +123,35 @@ describe("/bgg details visibility and Components V2 reply", () => {
     ]);
   });
 
-  it("replies ephemerally when game option is not a numeric ID", async () => {
-    const interaction = mockInteraction({ game: "not-a-number" });
+  it("replies ephemerally when game option is not a positive integer ID", async () => {
+    for (const invalidGame of ["not-a-number", "   ", "-5", "12.3", "Infinity"]) {
+      const interaction = mockInteraction({ game: invalidGame });
+      await command().execute(interaction);
+
+      assert.equal(interaction.defers.length, 0);
+      assert.equal(interaction.replies.length, 1);
+      assertEphemeral(interaction.replies[0]);
+      assert.equal(interaction.replies[0].content, "Please choose from the available options");
+    }
+  });
+
+  it("trims whitespace around valid numeric game IDs", async () => {
+    const requestedIds = [];
+    BoardGameGeek.CreateAndLoad = async (gameId) => {
+      requestedIds.push(gameId);
+      return {
+        components: [{ type: ComponentType.Container, components: [] }],
+        attachments: [],
+        async LoadComponentsV2(detailsType) {
+          loadedDetails.push(detailsType);
+        },
+      };
+    };
+    const interaction = mockInteraction({ game: "  126163  " });
     await command().execute(interaction);
 
-    assert.equal(interaction.defers.length, 0);
-    assert.equal(interaction.replies.length, 1);
-    assertEphemeral(interaction.replies[0]);
-    assert.equal(interaction.replies[0].content, "Please choose from the available options");
+    assert.deepEqual(requestedIds, ["126163"]);
+    assert.equal(interaction.edits.length, 1);
   });
 
   it("logs errors and edits deferred reply with a fallback message on failure", async () => {
