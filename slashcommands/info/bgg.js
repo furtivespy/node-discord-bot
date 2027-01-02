@@ -1,8 +1,7 @@
+import { MessageFlags, SlashCommandBuilder } from "discord.js";
 import SlashCommand from "../../base/SlashCommand.js";
+import BoardGameGeek from "../../modules/boardgamegeek.js";
 
-import { SlashCommandBuilder, MessageFlags } from "discord.js";
-
-import BoardGameGeek from '../../modules/boardgamegeek.js';
 class BGG extends SlashCommand {
   constructor(client) {
     super(client, {
@@ -27,13 +26,12 @@ class BGG extends SlashCommand {
           .setName("details")
           .setDescription("Amount of details to show")
           .addChoices(
-            {name: "All Details (default)", value: BoardGameGeek.DetailsEnum.ALL},
-            {name: "Only Description", value: BoardGameGeek.DetailsEnum.BASIC},
-            {name: "Only Awards", value: BoardGameGeek.DetailsEnum.AWARDS},
-            {name: "All Details (Ephemeral)", value: BoardGameGeek.DetailsEnum.ALLEPHEMERAL},
+            { name: "All Details (default)", value: BoardGameGeek.DetailsEnum.ALL },
+            { name: "Only Description", value: BoardGameGeek.DetailsEnum.BASIC },
+            { name: "Only Awards", value: BoardGameGeek.DetailsEnum.AWARDS },
+            { name: "All Details (Ephemeral)", value: BoardGameGeek.DetailsEnum.ALLEPHEMERAL }
           )
       );
-
   }
 
   async execute(interaction) {
@@ -48,36 +46,44 @@ class BGG extends SlashCommand {
           await BoardGameGeek.Search(search, this.client.config.BGGToken)
         );
       } else {
-        if (isNaN(search)){
+        if (!search || Number.isNaN(Number(search))) {
           await interaction.reply({
-            content: `Please choose from the available options`,
-            flags: MessageFlags.Ephemeral
-          })
-          return
+            content: "Please choose from the available options",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
         }
 
-        const ephemeral = BoardGameGeek.isEphemeral(interaction.options.getString("details"))
-        const flags = ephemeral ? MessageFlags.Ephemeral : undefined
-        await interaction.deferReply({
-          flags
-        });
-       
-        let bgg = await BoardGameGeek.CreateAndLoad(search, this.client, interaction)
-        await bgg.LoadEmbeds(interaction.options.getString("details") || BoardGameGeek.DetailsEnum.ALL)
+        const details =
+          interaction.options.getString("details") || BoardGameGeek.DetailsEnum.ALL;
+        const ephemeral = BoardGameGeek.isEphemeral(details);
+        await interaction.deferReply(ephemeral ? { flags: MessageFlags.Ephemeral } : {});
+
+        const bgg = await BoardGameGeek.CreateAndLoad(search, this.client, interaction);
+        await bgg.LoadComponentsV2(details);
+
+        const replyFlags = ephemeral
+          ? MessageFlags.Ephemeral | MessageFlags.IsComponentsV2
+          : MessageFlags.IsComponentsV2;
 
         await interaction.editReply({
-          embeds: bgg.embeds,
+          components: bgg.components,
           files: bgg.attachments,
-          flags
+          flags: replyFlags,
         });
-        if (bgg.otherAttachments.length > 0){
-          await interaction.followUp({
-            files: bgg.otherAttachments,
-          });
-        }
       }
     } catch (e) {
       this.client.logger.log(e, "error");
+      try {
+        if (interaction.deferred && !interaction.replied) {
+          await interaction.editReply({
+            content:
+              "Something went wrong looking up that game on BoardGameGeek. Please try again.",
+          });
+        }
+      } catch {
+        // Interaction token may already be expired or acknowledged.
+      }
     }
   }
 }
