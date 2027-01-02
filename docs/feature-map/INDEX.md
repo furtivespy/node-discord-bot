@@ -308,7 +308,7 @@ Configure the starboard for this server
 - Source: `slashcommands/util/starboard.js`
 - Category: admin
 - Permission: Administrator, guild-only
-- Tests: `test/qaUnlock.test.js`
+- Tests: `test/qaUnlock.test.js`, `test/starboard.test.js`
 
 ## /status
 
