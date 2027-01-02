@@ -4,6 +4,7 @@ import {
   Collection,
   ComponentType,
   ContainerBuilder,
+  Embed,
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
   MessageFlags,
@@ -992,5 +993,70 @@ describe("StarBoardAdd and StarBoardRemove events", () => {
     assert.equal(deleted.length, 0);
     assert.equal(harness.dbRows.length, 1);
     assert.equal(harness.loggedErrors.length, 0);
+  });
+
+  it("extracts rich embed text alongside message content and image-type embed URLs from discord.js Embed instances", async () => {
+    const richEmbed = new Embed({
+      type: "rich",
+      title: "T",
+      description: "D",
+      fields: [{ name: "Field", value: "Value" }],
+    });
+    const imageEmbed = new Embed({
+      type: "image",
+      url: "https://example.com/image-only-url.png",
+    });
+    const linkEmbed = new Embed({
+      type: "link",
+      title: "Link Preview Title",
+      description: "Should not duplicate when content is present",
+    });
+
+    assert.equal(richEmbed.type, undefined);
+    assert.equal(richEmbed.data.type, "rich");
+    assert.equal(imageEmbed.type, undefined);
+    assert.equal(imageEmbed.data.type, "image");
+
+    const starredMsg = makeMessage({
+      id: "msg-embed-types",
+      content: "hello",
+      embeds: [richEmbed, imageEmbed, linkEmbed],
+    });
+
+    const extracted = extractStarredMessageContent(starredMsg);
+    assert.match(extracted.text, /hello/);
+    assert.match(extracted.text, /\*\*T\*\*/);
+    assert.match(extracted.text, /\bD\b/);
+    assert.match(extracted.text, /\*\*Field:\*\* Value/);
+    assert.doesNotMatch(extracted.text, /Link Preview Title/);
+    assert.deepEqual(
+      extracted.images.map((i) => i.url),
+      ["https://example.com/image-only-url.png"]
+    );
+
+    const harness = makeStarboardHarness();
+    const addEvent = new StarBoardAdd(harness.client);
+    await addEvent.run({
+      _emoji: { name: "⭐", id: null },
+      emoji: { name: "⭐", id: null },
+      count: 3,
+      message: {
+        id: starredMsg.id,
+        guild: harness.guild,
+        channel: starredMsg.channel,
+        fetch: async () => starredMsg,
+      },
+    });
+
+    assert.equal(harness.loggedErrors.length, 0);
+    assert.equal(harness.sent.length, 1);
+    const renderedText = extractV2Text(harness.sent[0].payload.components).join("\n");
+    assert.match(renderedText, /hello/);
+    assert.match(renderedText, /\*\*T\*\*/);
+    assert.match(renderedText, /\bD\b/);
+    assert.match(renderedText, /\*\*Field:\*\* Value/);
+    assert.deepEqual(collectMediaUrls(harness.sent[0].payload.components), [
+      "https://example.com/image-only-url.png",
+    ]);
   });
 });

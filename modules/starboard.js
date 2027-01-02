@@ -330,18 +330,20 @@ function extractFromMessageLike(source, { isSnapshot = false, state } = {}) {
     for (const embed of source.embeds) {
       if (!embed || typeof embed !== "object") continue;
 
+      const embedType = embed.data?.type ?? embed.type;
+
       if (embed.image?.url) {
         addImage(embed.image.url);
       }
       if (embed.thumbnail?.url) {
         addImage(embed.thumbnail.url);
       }
-      if (embed.type === "image" && embed.url) {
+      if (embedType === "image" && embed.url) {
         addImage(embed.url);
       }
 
       const shouldExtractText =
-        directContent.length === 0 || embed.type === "rich";
+        directContent.length === 0 || embedType === "rich";
       if (shouldExtractText) {
         const embedText = extractEmbedText(embed);
         if (embedText.length > 0 && embedText !== directContent) {
