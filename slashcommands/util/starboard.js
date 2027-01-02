@@ -1,14 +1,7 @@
 import SlashCommand from "../../base/SlashCommand.js";
 import { SlashCommandBuilder } from "@discordjs/builders";
 import { InteractionContextType, PermissionsBitField, MessageFlags } from "discord.js";
-
-const EmptyStarboardData = {
-  starboardChannel: undefined,
-  starboardChannelId: undefined,
-  starEmoji: "⭐",
-  useAllEmoji: true,
-  minimumStarCount: 3,
-};
+import { getStarboardConfig } from "../../modules/starboard.js";
 
 class Starboard extends SlashCommand {
   constructor(client) {
@@ -77,11 +70,7 @@ class Starboard extends SlashCommand {
       const useAll = interaction.options.getBoolean("use_all");
       const minimum = interaction.options.getInteger("minimum");
 
-      const starboardData = Object.assign(
-        {},
-        EmptyStarboardData,
-        this.client.getGameData(interaction.guild, "STARBOARD")
-      );
+      const starboardData = getStarboardConfig(this.client, interaction.guild);
 
       const hasUpdates =
         channel != null || emoji != null || useAll != null || minimum != null;
