@@ -1,5 +1,6 @@
-import { MessageFlags, SlashCommandBuilder } from "discord.js";
+import { SlashCommandBuilder } from "discord.js";
 import SlashCommand from "../../base/SlashCommand.js";
+import { buildV2Payload, sendV2ErrorReply } from "../../modules/DiscordV2.js";
 import {
   GetBookComponents,
   buildBookErrorComponents,
@@ -32,28 +33,10 @@ class Books extends SlashCommand {
 
       const { components } = await GetBookComponents(search);
 
-      await interaction.editReply({
-        components,
-        flags: MessageFlags.IsComponentsV2,
-      });
+      await interaction.editReply(buildV2Payload(components));
     } catch (e) {
       this.client.logger.log(e, "error");
-      const components = buildBookErrorComponents();
-      if (interaction.deferred || interaction.replied) {
-        await interaction
-          .editReply({
-            components,
-            flags: MessageFlags.IsComponentsV2,
-          })
-          .catch(() => {});
-      } else {
-        await interaction
-          .reply({
-            components,
-            flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
-          })
-          .catch(() => {});
-      }
+      await sendV2ErrorReply(interaction, buildBookErrorComponents());
     }
   }
 }

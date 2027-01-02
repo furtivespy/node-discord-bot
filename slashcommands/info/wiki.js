@@ -21,8 +21,12 @@ import {
   MAX_COLLAPSIBLE_LABEL,
   MAX_V2_COMPONENTS,
   MAX_V2_TEXT_CHARS,
+  buildV2Payload,
   countV2Components,
+  formatMarkdownLink,
+  isButtonUrl,
   isHttpUrl,
+  sendV2ErrorReply,
   truncateLines,
   truncateText,
 } from "../../modules/DiscordV2.js";
@@ -33,22 +37,18 @@ const LONG_DESCRIPTION_THRESHOLD = 400;
 
 wtf.extend(wtfMarkdown);
 
-function sanitizeLinkLabel(text, maxLength = 200) {
-  const cleaned = String(text ?? "")
-    .replace(/[\r\n]+/g, " ")
-    .replace(/[[\]]/g, "")
-    .trim();
-  return truncateText(cleaned, maxLength);
-}
-
-function formatMarkdownLink(label, url, maxLabelLength = 200) {
-  const safeLabel = sanitizeLinkLabel(label, maxLabelLength);
-  if (!safeLabel) return "";
-  return isHttpUrl(url) ? `[${safeLabel}](${url})` : safeLabel;
+function truncateMarkdownSafely(text, maxLength) {
+  const truncated = truncateText(text, maxLength);
+  if (truncated.length < text.length) {
+    // Strip a trailing half-sliced markdown link `[label](url...` so Discord doesn't show raw syntax.
+    const cleaned = truncated.replace(/\[[^\]]*\]\([^)]*\.\.\.$/, "...");
+    if (cleaned.trim().length > 0) return cleaned;
+  }
+  return truncated;
 }
 
 function buildWikiArticleComponents(doc) {
-  const title = String(doc?.title?.() ?? "Wikipedia Article").trim() || "Wikipedia Article";
+  const title = String(doc?.title?.() ?? "").trim() || "Wikipedia Article";
   const articleUrl = doc?.url?.();
   const imageUrl = doc?.images?.()?.[0]?.url?.();
   const rawDescription = String(doc?.section?.(0)?.markdown?.() ?? "")
@@ -56,12 +56,10 @@ function buildWikiArticleComponents(doc) {
     .trim();
 
   const container = new ContainerBuilder().setAccentColor(WIKI_ACCENT_COLOR);
-  const headerTitle = `## ${formatMarkdownLink(title, articleUrl, 200)}`;
-  const sourceLine = isHttpUrl(articleUrl)
-    ? `-# Source: [Wikipedia](${articleUrl})`
-    : "-# Source: Wikipedia";
+  const headerTitle = `## ${formatMarkdownLink(title, articleUrl, 200, "Wikipedia Article")}`;
+  const sourceLine = `-# Source: ${formatMarkdownLink("Wikipedia", articleUrl, 40, "Wikipedia")}`;
 
-  let usedChars = headerTitle.length;
+  const usedChars = headerTitle.length + sourceLine.length;
 
   if (isHttpUrl(imageUrl)) {
     const headerSection = new SectionBuilder()
@@ -72,9 +70,8 @@ function buildWikiArticleComponents(doc) {
       .setThumbnailAccessory(
         new ThumbnailBuilder().setURL(imageUrl).setDescription(truncateText(title, 1024))
       );
-    usedChars += sourceLine.length;
     container.addSectionComponents(headerSection);
-  } else if (isHttpUrl(articleUrl)) {
+  } else if (isButtonUrl(articleUrl)) {
     const headerSection = new SectionBuilder()
       .addTextDisplayComponents(
         new TextDisplayBuilder().setContent(headerTitle),
@@ -86,42 +83,50 @@ function buildWikiArticleComponents(doc) {
           .setLabel("Read on Wikipedia")
           .setURL(articleUrl)
       );
-    usedChars += sourceLine.length;
     container.addSectionComponents(headerSection);
   } else {
     container.addTextDisplayComponents(
       new TextDisplayBuilder().setContent(headerTitle),
       new TextDisplayBuilder().setContent(sourceLine)
     );
-    usedChars += sourceLine.length;
   }
 
-  const remainingChars = Math.max(0, MAX_V2_TEXT_CHARS - usedChars);
-  if (rawDescription.length > 0 && remainingChars > 0) {
-    const fittedDescription = truncateText(rawDescription, remainingChars);
+  if (rawDescription.length > 0) {
     if (rawDescription.length > LONG_DESCRIPTION_THRESHOLD) {
-      const collapsible = new CollapsibleBuilder().addItems(
-        new CollapsibleItemBuilder()
-          .setLabel(truncateText("Article Summary", MAX_COLLAPSIBLE_LABEL))
-          .setDescription(
-            truncateText("Expand full Wikipedia introduction", MAX_COLLAPSIBLE_DESCRIPTION)
-          )
-          .setExpanded(false)
-          .addTextDisplayComponents(new TextDisplayBuilder().setContent(fittedDescription))
+      const label = truncateText("Article Summary", MAX_COLLAPSIBLE_LABEL);
+      const itemDesc = truncateText(
+        "Expand full Wikipedia introduction",
+        MAX_COLLAPSIBLE_DESCRIPTION
       );
-      if (countV2Components([container]) + 3 <= MAX_V2_COMPONENTS) {
+      const remainingChars = Math.max(
+        0,
+        MAX_V2_TEXT_CHARS - usedChars - label.length - itemDesc.length
+      );
+      if (remainingChars > 0 && countV2Components([container]) + 3 <= MAX_V2_COMPONENTS) {
+        const fittedDescription = truncateMarkdownSafely(rawDescription, remainingChars);
+        const collapsible = new CollapsibleBuilder().addItems(
+          new CollapsibleItemBuilder()
+            .setLabel(label)
+            .setDescription(itemDesc)
+            .setExpanded(false)
+            .addTextDisplayComponents(new TextDisplayBuilder().setContent(fittedDescription))
+        );
         container
           .addSeparatorComponents(
             new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
           )
           .addCollapsibleComponents(collapsible);
       }
-    } else if (countV2Components([container]) + 2 <= MAX_V2_COMPONENTS) {
-      container
-        .addSeparatorComponents(
-          new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
-        )
-        .addTextDisplayComponents(new TextDisplayBuilder().setContent(fittedDescription));
+    } else {
+      const remainingChars = Math.max(0, MAX_V2_TEXT_CHARS - usedChars);
+      if (remainingChars > 0 && countV2Components([container]) + 2 <= MAX_V2_COMPONENTS) {
+        const fittedDescription = truncateMarkdownSafely(rawDescription, remainingChars);
+        container
+          .addSeparatorComponents(
+            new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+          )
+          .addTextDisplayComponents(new TextDisplayBuilder().setContent(fittedDescription));
+      }
     }
   }
 
@@ -138,13 +143,13 @@ function buildWikiDisambiguationComponents(search, doc) {
     .map((page) => `• ${page}`);
 
   const container = new ContainerBuilder().setAccentColor(WIKI_ACCENT_COLOR);
-  const headerTitle = `## ${formatMarkdownLink(safeSearch, articleUrl, 200)} (Disambiguation)`;
+  const headerTitle = `## ${formatMarkdownLink(safeSearch, articleUrl, 200, "Wikipedia")} (Disambiguation)`;
   const intro =
     'This is a disambiguation page. Try being more specific, such as adding `"(film)"` or `"(album)"`.';
 
-  let usedChars = headerTitle.length + intro.length;
+  const usedChars = headerTitle.length + intro.length;
 
-  if (isHttpUrl(articleUrl)) {
+  if (isButtonUrl(articleUrl)) {
     const headerSection = new SectionBuilder()
       .addTextDisplayComponents(
         new TextDisplayBuilder().setContent(headerTitle),
@@ -174,7 +179,6 @@ function buildWikiDisambiguationComponents(search, doc) {
           new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
         )
         .addTextDisplayComponents(new TextDisplayBuilder().setContent(`${prefix}${listText}`));
-      usedChars += prefix.length + listText.length;
     }
   }
 
@@ -265,40 +269,24 @@ class Wiki extends SlashCommand {
 
       const doc = await this.fetchWiki(search);
       if (!doc) {
-        await interaction.reply({
-          components: buildWikiNotFoundComponents(search),
-          flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
-        });
+        await interaction.reply(
+          buildV2Payload(buildWikiNotFoundComponents(search), {
+            extraFlags: MessageFlags.Ephemeral,
+          })
+        );
       } else if (doc.isDisambiguation()) {
-        await interaction.reply({
-          components: buildWikiDisambiguationComponents(search, doc),
-          flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
-        });
+        await interaction.reply(
+          buildV2Payload(buildWikiDisambiguationComponents(search, doc), {
+            extraFlags: MessageFlags.Ephemeral,
+          })
+        );
       } else {
-        await interaction.reply({
-          components: buildWikiArticleComponents(doc),
-          flags: MessageFlags.IsComponentsV2,
-        });
+        await interaction.reply(buildV2Payload(buildWikiArticleComponents(doc)));
       }
     } catch (e) {
       this.client.logger.log(e, "error");
       if (!interaction.isAutocomplete?.()) {
-        const components = buildWikiErrorComponents();
-        if (interaction.deferred || interaction.replied) {
-          await interaction
-            .editReply({
-              components,
-              flags: MessageFlags.IsComponentsV2,
-            })
-            .catch(() => {});
-        } else {
-          await interaction
-            .reply({
-              components,
-              flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
-            })
-            .catch(() => {});
-        }
+        await sendV2ErrorReply(interaction, buildWikiErrorComponents());
       }
     }
   }

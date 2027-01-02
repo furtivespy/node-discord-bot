@@ -17,6 +17,8 @@ import {
   MAX_V2_TEXT_CHARS,
   allocateTextBudgets,
   countV2Components,
+  formatMarkdownLink,
+  isButtonUrl,
   isHttpUrl,
   truncateLines,
   truncateText,
@@ -29,23 +31,6 @@ const OPEN_LIBRARY_HEADERS = {
   accept: "application/json",
   "user-agent": "Bender Discord Bot (bender@furtivespy.com)",
 };
-
-function sanitizeLinkLabel(text, maxLength = 120) {
-  const cleaned = String(text ?? "")
-    .replace(/[\r\n]+/g, " ")
-    .replace(/[[\]]/g, "")
-    .trim();
-  return truncateText(cleaned, maxLength);
-}
-
-function formatMarkdownLink(label, url, maxLabelLength = 120) {
-  const safeLabel = sanitizeLinkLabel(label, maxLabelLength);
-  if (!safeLabel) return "";
-  if (isHttpUrl(url)) {
-    return `[${safeLabel}](${url})`;
-  }
-  return safeLabel;
-}
 
 async function BookSearch(terms) {
   const query = new URLSearchParams();
@@ -150,40 +135,9 @@ function extractBookDescription(bookData) {
   return "";
 }
 
-function buildBookComponents(info) {
-  const searchItem = info?.searchItem ?? {};
-  const bookData = info?.bookData ?? {};
-  const title = String(searchItem.title || bookData.title || "Untitled Book").trim();
-  const workKey = typeof searchItem.key === "string" && searchItem.key.startsWith("/")
-    ? searchItem.key
-    : null;
-  const openLibraryUrl = workKey ? `https://openlibrary.org${workKey}` : null;
-  const coverUrl = searchItem.cover_i
-    ? `https://covers.openlibrary.org/b/id/${searchItem.cover_i}-L.jpg`
-    : null;
-
-  const container = new ContainerBuilder().setAccentColor(BOOK_ACCENT_COLOR);
-
-  const headerTitle = `## ${formatMarkdownLink(title, openLibraryUrl, 200)}`;
-  const metaParts = [];
-  const authorName = Array.isArray(searchItem.author_name) ? searchItem.author_name[0] : null;
-  const authorKey = Array.isArray(searchItem.author_key) ? searchItem.author_key[0] : null;
-  if (authorName) {
-    const authorUrl = authorKey
-      ? `https://openlibrary.org/authors/${encodeURIComponent(authorKey)}`
-      : null;
-    metaParts.push(`By ${formatMarkdownLink(authorName, authorUrl, 100)}`);
-  }
-  if (searchItem.first_publish_year) {
-    metaParts.push(`First published ${searchItem.first_publish_year}`);
-  }
-  const ratingNum = Number(searchItem.ratings_average);
-  if (Number.isFinite(ratingNum) && ratingNum > 0) {
-    metaParts.push(`Rating: ${Math.floor(ratingNum * 10) / 10}/5`);
-  }
-  const headerMeta = truncateText(metaParts.join(" • "), 250);
-
-  let usedChars = headerTitle.length + headerMeta.length;
+function buildBookHeader(container, { title, openLibraryUrl, coverUrl, headerMeta }) {
+  const headerTitle = `## ${formatMarkdownLink(title, openLibraryUrl, 200, "Untitled Book")}`;
+  const usedChars = headerTitle.length + headerMeta.length;
 
   if (isHttpUrl(coverUrl)) {
     const headerSection = new SectionBuilder()
@@ -195,7 +149,10 @@ function buildBookComponents(info) {
       headerSection.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerMeta));
     }
     container.addSectionComponents(headerSection);
-  } else if (isHttpUrl(openLibraryUrl)) {
+    return usedChars;
+  }
+
+  if (isButtonUrl(openLibraryUrl)) {
     const headerSection = new SectionBuilder()
       .addTextDisplayComponents(new TextDisplayBuilder().setContent(headerTitle))
       .setButtonAccessory(
@@ -208,12 +165,55 @@ function buildBookComponents(info) {
       headerSection.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerMeta));
     }
     container.addSectionComponents(headerSection);
-  } else {
-    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerTitle));
-    if (headerMeta.length > 0) {
-      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerMeta));
-    }
+    return usedChars;
   }
+
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerTitle));
+  if (headerMeta.length > 0) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerMeta));
+  }
+  return usedChars;
+}
+
+function buildBookMetaLine(searchItem) {
+  const metaParts = [];
+  const authorName = Array.isArray(searchItem.author_name)
+    ? String(searchItem.author_name[0] ?? "").trim()
+    : "";
+  const authorKey = Array.isArray(searchItem.author_key) ? searchItem.author_key[0] : null;
+  if (authorName) {
+    const authorUrl = authorKey
+      ? `https://openlibrary.org/authors/${encodeURIComponent(authorKey)}`
+      : null;
+    metaParts.push(`By ${formatMarkdownLink(authorName, authorUrl, 100, authorName)}`);
+  }
+  if (searchItem.first_publish_year) {
+    metaParts.push(`First published ${searchItem.first_publish_year}`);
+  }
+  const ratingNum = Number(searchItem.ratings_average);
+  if (Number.isFinite(ratingNum) && ratingNum > 0) {
+    metaParts.push(`Rating: ${Math.floor(ratingNum * 10) / 10}/5`);
+  }
+  return truncateText(metaParts.join(" • "), 250);
+}
+
+function buildBookComponents(info) {
+  const searchItem = info?.searchItem ?? {};
+  const bookData = info?.bookData ?? {};
+  const title =
+    String(searchItem.title ?? "").trim() ||
+    String(bookData.title ?? "").trim() ||
+    "Untitled Book";
+  const workKey =
+    typeof searchItem.key === "string" && searchItem.key.startsWith("/") ? searchItem.key : null;
+  const openLibraryUrl = workKey ? `https://openlibrary.org${workKey}` : null;
+  const coverUrl = searchItem.cover_i
+    ? `https://covers.openlibrary.org/b/id/${searchItem.cover_i}-L.jpg`
+    : null;
+
+  const container = new ContainerBuilder().setAccentColor(BOOK_ACCENT_COLOR);
+  const headerMeta = buildBookMetaLine(searchItem);
+  let usedChars = buildBookHeader(container, { title, openLibraryUrl, coverUrl, headerMeta });
 
   const description = extractBookDescription(bookData);
   const firstSentences = Array.isArray(searchItem.first_sentence)
@@ -230,14 +230,15 @@ function buildBookComponents(info) {
     : [];
 
   const externalLinks = collectBookLinks(info);
-  const sourceFooter = isHttpUrl(openLibraryUrl)
-    ? `-# Source: [Open Library](${openLibraryUrl})`
-    : "-# Source: Open Library";
+  const sourceFooter = `-# Source: ${formatMarkdownLink("Open Library", openLibraryUrl, 40, "Open Library")}`;
   const reservedForFooter = sourceFooter.length + (externalLinks.length > 0 ? 450 : 0);
 
   const shortDescription =
     description.length > 0 && description.length <= LONG_DESCRIPTION_THRESHOLD ? description : "";
-  if (shortDescription.length > 0 && usedChars + shortDescription.length + sourceFooter.length <= MAX_V2_TEXT_CHARS) {
+  if (
+    shortDescription.length > 0 &&
+    usedChars + shortDescription.length + sourceFooter.length <= MAX_V2_TEXT_CHARS
+  ) {
     container
       .addSeparatorComponents(
         new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
@@ -274,7 +275,17 @@ function buildBookComponents(info) {
     });
   }
 
-  const collapsibleBudget = Math.max(0, MAX_V2_TEXT_CHARS - usedChars - reservedForFooter);
+  const collapsibleOverhead = rawCollapsibleSections.reduce(
+    (sum, s) =>
+      sum +
+      truncateText(s.label, MAX_COLLAPSIBLE_LABEL).length +
+      truncateText(s.description ?? "", MAX_COLLAPSIBLE_DESCRIPTION).length,
+    0
+  );
+  const collapsibleBudget = Math.max(
+    0,
+    MAX_V2_TEXT_CHARS - usedChars - reservedForFooter - collapsibleOverhead
+  );
   const allocatedSections = allocateTextBudgets(rawCollapsibleSections, collapsibleBudget);
 
   if (allocatedSections.length > 0) {
@@ -283,15 +294,19 @@ function buildBookComponents(info) {
       const projected = countV2Components([container]) + 1 + 1 + collapsible.items.length + 1;
       if (projected + 3 > MAX_V2_COMPONENTS) break;
 
+      const label = truncateText(section.label, MAX_COLLAPSIBLE_LABEL);
+      const itemDesc = section.description
+        ? truncateText(section.description, MAX_COLLAPSIBLE_DESCRIPTION)
+        : "";
       const item = new CollapsibleItemBuilder()
-        .setLabel(truncateText(section.label, MAX_COLLAPSIBLE_LABEL))
+        .setLabel(label)
         .setExpanded(Boolean(section.expanded))
         .addTextDisplayComponents(new TextDisplayBuilder().setContent(section.text));
-      if (section.description) {
-        item.setDescription(truncateText(section.description, MAX_COLLAPSIBLE_DESCRIPTION));
+      if (itemDesc) {
+        item.setDescription(itemDesc);
       }
       collapsible.addItems(item);
-      usedChars += section.text.length;
+      usedChars += section.text.length + label.length + itemDesc.length;
     }
 
     if (collapsible.items.length > 0) {
@@ -306,10 +321,13 @@ function buildBookComponents(info) {
   if (externalLinks.length > 0) {
     const linksBudget = Math.max(0, MAX_V2_TEXT_CHARS - usedChars - sourceFooter.length);
     const linkLines = externalLinks.map(
-      (link) => `• ${formatMarkdownLink(link.name, link.url, 60)}`
+      (link) => `• ${formatMarkdownLink(link.name, link.url, 60, "Link")}`
     );
     const headerPrefix = "**Links**\n";
-    if (linksBudget > headerPrefix.length + 20 && countV2Components([container]) + 4 <= MAX_V2_COMPONENTS) {
+    if (
+      linksBudget > headerPrefix.length + 20 &&
+      countV2Components([container]) + 3 <= MAX_V2_COMPONENTS
+    ) {
       const fittedLinks = truncateLines(linkLines, linksBudget - headerPrefix.length);
       if (fittedLinks.length > 0) {
         const linksBlock = `${headerPrefix}${fittedLinks}`;

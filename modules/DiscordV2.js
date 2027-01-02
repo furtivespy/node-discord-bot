@@ -5,6 +5,8 @@ const MAX_V2_COMPONENTS = 40;
 const MAX_MESSAGE_FILES = 10;
 const MAX_COLLAPSIBLE_LABEL = 100;
 const MAX_COLLAPSIBLE_DESCRIPTION = 100;
+const MAX_BUTTON_URL_LENGTH = 512;
+const MAX_MARKDOWN_LINK_URL_LENGTH = 1000;
 
 function truncateText(text, maxLength) {
   const str = String(text ?? "");
@@ -233,12 +235,63 @@ function isHttpUrl(rawUrl) {
   }
 }
 
+function isButtonUrl(rawUrl) {
+  return isHttpUrl(rawUrl) && rawUrl.length <= MAX_BUTTON_URL_LENGTH;
+}
+
+function escapeMarkdownUrl(rawUrl) {
+  return String(rawUrl ?? "")
+    .replace(/\(/g, "%28")
+    .replace(/\)/g, "%29");
+}
+
+function sanitizeLinkLabel(text, maxLength = 200, fallback = "") {
+  const cleaned = String(text ?? "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/[[\]]/g, "")
+    .trim();
+  const resolved = cleaned || String(fallback ?? "").trim();
+  return truncateText(resolved, maxLength);
+}
+
+function formatMarkdownLink(label, url, maxLabelLength = 200, fallbackLabel = "Link") {
+  const safeLabel = sanitizeLinkLabel(label, maxLabelLength, fallbackLabel);
+  if (!safeLabel) return "";
+  if (isHttpUrl(url) && url.length <= MAX_MARKDOWN_LINK_URL_LENGTH) {
+    return `[${safeLabel}](${escapeMarkdownUrl(url)})`;
+  }
+  return safeLabel;
+}
+
+function buildV2Payload(components, { extraFlags = 0 } = {}) {
+  const flags = extraFlags
+    ? MessageFlags.IsComponentsV2 | extraFlags
+    : MessageFlags.IsComponentsV2;
+  return {
+    components,
+    flags,
+    allowedMentions: { parse: [] },
+  };
+}
+
+async function sendV2ErrorReply(interaction, components) {
+  if (interaction.deferred || interaction.replied) {
+    await interaction.editReply(buildV2Payload(components)).catch(() => {});
+  } else {
+    await interaction
+      .reply(buildV2Payload(components, { extraFlags: MessageFlags.Ephemeral }))
+      .catch(() => {});
+  }
+}
+
 export {
   MAX_V2_TEXT_CHARS,
   MAX_V2_COMPONENTS,
   MAX_MESSAGE_FILES,
   MAX_COLLAPSIBLE_LABEL,
   MAX_COLLAPSIBLE_DESCRIPTION,
+  MAX_BUTTON_URL_LENGTH,
+  MAX_MARKDOWN_LINK_URL_LENGTH,
   truncateText,
   truncateLines,
   allocateTextBudgets,
@@ -249,4 +302,10 @@ export {
   extractV2Text,
   hasComponentsV2Flag,
   isHttpUrl,
+  isButtonUrl,
+  escapeMarkdownUrl,
+  sanitizeLinkLabel,
+  formatMarkdownLink,
+  buildV2Payload,
+  sendV2ErrorReply,
 };

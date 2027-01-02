@@ -3,7 +3,6 @@ import {
   ButtonBuilder,
   ButtonStyle,
   ContainerBuilder,
-  MessageFlags,
   SectionBuilder,
   SeparatorBuilder,
   SeparatorSpacingSize,
@@ -14,7 +13,10 @@ import SlashCommand from "../../base/SlashCommand.js";
 import {
   MAX_V2_TEXT_CHARS,
   allocateTextBudgets,
-  isHttpUrl,
+  buildV2Payload,
+  formatMarkdownLink,
+  isButtonUrl,
+  sendV2ErrorReply,
   truncateText,
 } from "../../modules/DiscordV2.js";
 import urban from "../../modules/UrbanDictionary.js";
@@ -23,27 +25,17 @@ const URBAN_ACCENT_COLOR = 13749966;
 const ERROR_ACCENT_COLOR = 0xed4245;
 const DEFAULT_PAGINATION_TIMEOUT_MS = 60_000;
 
-function sanitizeLinkLabel(text, maxLength = 200) {
-  const cleaned = String(text ?? "")
-    .replace(/[\r\n]+/g, " ")
-    .replace(/[[\]]/g, "")
-    .trim();
-  return truncateText(cleaned, maxLength);
-}
-
 function buildUrbanComponents(results, currentPage, { disabled = false } = {}) {
   const safeIndex = Math.max(0, Math.min(currentPage, results.length - 1));
   const result = results[safeIndex] ?? {};
-  const word = String(result.word ?? "Urban Dictionary").trim() || "Urban Dictionary";
+  const word = String(result.word ?? "").trim() || "Urban Dictionary";
   const permalink = result.permalink;
 
   const container = new ContainerBuilder().setAccentColor(URBAN_ACCENT_COLOR);
 
-  const headerTitle = isHttpUrl(permalink)
-    ? `## [${sanitizeLinkLabel(word, 200)}](${permalink})`
-    : `## ${truncateText(word, 200)}`;
+  const headerTitle = `## ${formatMarkdownLink(word, permalink, 200, "Urban Dictionary")}`;
 
-  if (isHttpUrl(permalink)) {
+  if (isButtonUrl(permalink)) {
     const headerSection = new SectionBuilder()
       .addTextDisplayComponents(new TextDisplayBuilder().setContent(headerTitle))
       .setButtonAccessory(
@@ -181,10 +173,7 @@ class Urban extends SlashCommand {
           : [];
 
       if (results.length === 0) {
-        await interaction.editReply({
-          components: buildUrbanNotFoundComponents(search),
-          flags: MessageFlags.IsComponentsV2,
-        });
+        await interaction.editReply(buildV2Payload(buildUrbanNotFoundComponents(search)));
         return;
       }
 
@@ -192,10 +181,9 @@ class Urban extends SlashCommand {
       const filter = (x) =>
         x.user.id === interaction.user.id && (x.customId === "prev" || x.customId === "next");
 
-      let reply = await interaction.editReply({
-        components: buildUrbanComponents(results, currentPage),
-        flags: MessageFlags.IsComponentsV2,
-      });
+      let reply = await interaction.editReply(
+        buildV2Payload(buildUrbanComponents(results, currentPage))
+      );
 
       if (results.length <= 1 || typeof reply?.awaitMessageComponent !== "function") {
         return;
@@ -215,45 +203,32 @@ class Urban extends SlashCommand {
         }
       };
 
-      let buttonInteraction = await waitForNextClick(reply);
-      while (buttonInteraction) {
-        await buttonInteraction.deferUpdate();
-        if (buttonInteraction.customId === "next") {
-          currentPage = (currentPage + 1) % results.length;
-        } else {
-          currentPage = (currentPage - 1 + results.length) % results.length;
+      try {
+        let buttonInteraction = await waitForNextClick(reply);
+        while (buttonInteraction) {
+          await buttonInteraction.deferUpdate();
+          if (buttonInteraction.customId === "next") {
+            currentPage = (currentPage + 1) % results.length;
+          } else {
+            currentPage = (currentPage - 1 + results.length) % results.length;
+          }
+          reply = await interaction.editReply(
+            buildV2Payload(buildUrbanComponents(results, currentPage))
+          );
+          buttonInteraction = await waitForNextClick(reply);
         }
-        reply = await interaction.editReply({
-          components: buildUrbanComponents(results, currentPage),
-          flags: MessageFlags.IsComponentsV2,
-        });
-        buttonInteraction = await waitForNextClick(reply);
+      } catch (paginationError) {
+        this.client.logger.log(paginationError, "warn");
       }
 
       await interaction
-        .editReply({
-          components: buildUrbanComponents(results, currentPage, { disabled: true }),
-          flags: MessageFlags.IsComponentsV2,
-        })
+        .editReply(
+          buildV2Payload(buildUrbanComponents(results, currentPage, { disabled: true }))
+        )
         .catch(() => {});
     } catch (e) {
       this.client.logger.log(e, "error");
-      const components = buildUrbanErrorComponents();
-      if (interaction.deferred || interaction.replied) {
-        await interaction
-          .editReply({
-            components,
-            flags: MessageFlags.IsComponentsV2,
-          })
-          .catch(() => {});
-      } else {
-        await interaction
-          .reply({
-            components,
-            flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
-          })
-          .catch(() => {});
-      }
+      await sendV2ErrorReply(interaction, buildUrbanErrorComponents());
     }
   }
 }

@@ -6,7 +6,6 @@ import {
   ContainerBuilder,
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
-  MessageFlags,
   SectionBuilder,
   SeparatorBuilder,
   SeparatorSpacingSize,
@@ -19,8 +18,11 @@ import {
   MAX_COLLAPSIBLE_LABEL,
   MAX_V2_COMPONENTS,
   MAX_V2_TEXT_CHARS,
+  buildV2Payload,
   countV2Components,
+  formatMarkdownLink,
   isHttpUrl,
+  sendV2ErrorReply,
   truncateText,
 } from "../../modules/DiscordV2.js";
 
@@ -28,14 +30,6 @@ const ASTRO_ACCENT_COLOR = 0x0b3d91;
 const ERROR_ACCENT_COLOR = 0xed4245;
 const LONG_DESCRIPTION_THRESHOLD = 400;
 const APOD_HOME_URL = "https://apod.nasa.gov/apod/astropix.html";
-
-function sanitizeLinkLabel(text, maxLength = 200) {
-  const cleaned = String(text ?? "")
-    .replace(/[\r\n]+/g, " ")
-    .replace(/[[\]]/g, "")
-    .trim();
-  return truncateText(cleaned, maxLength);
-}
 
 function buildApodPageUrl(dateStr) {
   const match = /^\d{4}-\d{2}-\d{2}$/.exec(String(dateStr ?? "").trim());
@@ -45,19 +39,23 @@ function buildApodPageUrl(dateStr) {
 }
 
 function scrubSecret(input, secret) {
-  const text = input instanceof Error ? input.message : String(input ?? "");
+  let text = input instanceof Error ? input.message : String(input ?? "");
   if (!secret) return text;
+  const encoded = encodeURIComponent(secret);
+  if (encoded && encoded !== secret) {
+    text = text.split(encoded).join("[REDACTED]");
+  }
   return text.split(secret).join("[REDACTED]");
 }
 
 function buildAstroComponents(data) {
-  const title = String(data?.title ?? "Astronomy Picture of the Day").trim();
+  const title = String(data?.title ?? "").trim() || "Astronomy Picture of the Day";
   const apodPageUrl = buildApodPageUrl(data?.date);
   const explanation = String(data?.explanation ?? "").trim();
 
   const container = new ContainerBuilder().setAccentColor(ASTRO_ACCENT_COLOR);
 
-  const headerTitle = `## [${sanitizeLinkLabel(title, 200)}](${apodPageUrl})`;
+  const headerTitle = `## ${formatMarkdownLink(title, apodPageUrl, 200, "Astronomy Picture of the Day")}`;
   const metaParts = ["NASA Astronomy Picture of the Day"];
   if (data?.date) metaParts.push(String(data.date).trim());
   if (data?.copyright) {
@@ -92,42 +90,61 @@ function buildAstroComponents(data) {
     );
   }
 
-  const footerParts = [`Source: [NASA APOD](${apodPageUrl})`];
+  const footerParts = [`Source: ${formatMarkdownLink("NASA APOD", apodPageUrl, 40, "NASA APOD")}`];
   if (isVideo && isHttpUrl(data?.url)) {
-    footerParts.push(`[Watch Video](${data.url})`);
+    footerParts.push(formatMarkdownLink("Watch Video", data.url, 40, "Watch Video"));
   } else if (isHttpUrl(data?.hdurl) && data.hdurl !== data?.url) {
-    footerParts.push(`[HD Image](${data.hdurl})`);
+    footerParts.push(formatMarkdownLink("HD Image", data.hdurl, 40, "HD Image"));
   }
   const footerLine = `-# ${footerParts.join(" • ")}`;
 
-  const remainingForExplanation = Math.max(0, MAX_V2_TEXT_CHARS - usedChars - footerLine.length);
-  if (explanation.length > 0 && remainingForExplanation > 0) {
-    const fittedExplanation = truncateText(explanation, remainingForExplanation);
+  if (explanation.length > 0) {
     if (explanation.length > LONG_DESCRIPTION_THRESHOLD) {
-      const collapsible = new CollapsibleBuilder().addItems(
-        new CollapsibleItemBuilder()
-          .setLabel(truncateText("Explanation", MAX_COLLAPSIBLE_LABEL))
-          .setDescription(
-            truncateText("Read NASA's full astronomy explanation", MAX_COLLAPSIBLE_DESCRIPTION)
-          )
-          .setExpanded(false)
-          .addTextDisplayComponents(new TextDisplayBuilder().setContent(fittedExplanation))
+      const label = truncateText("Explanation", MAX_COLLAPSIBLE_LABEL);
+      const itemDesc = truncateText(
+        "Read NASA's full astronomy explanation",
+        MAX_COLLAPSIBLE_DESCRIPTION
       );
-      if (countV2Components([container]) + 4 <= MAX_V2_COMPONENTS) {
+      const remainingForExplanation = Math.max(
+        0,
+        MAX_V2_TEXT_CHARS - usedChars - footerLine.length - label.length - itemDesc.length
+      );
+      if (
+        remainingForExplanation > 0 &&
+        countV2Components([container]) + 4 <= MAX_V2_COMPONENTS
+      ) {
+        const fittedExplanation = truncateText(explanation, remainingForExplanation);
+        const collapsible = new CollapsibleBuilder().addItems(
+          new CollapsibleItemBuilder()
+            .setLabel(label)
+            .setDescription(itemDesc)
+            .setExpanded(false)
+            .addTextDisplayComponents(new TextDisplayBuilder().setContent(fittedExplanation))
+        );
         container
           .addSeparatorComponents(
             new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
           )
           .addCollapsibleComponents(collapsible);
+        usedChars += fittedExplanation.length + label.length + itemDesc.length;
+      }
+    } else {
+      const remainingForExplanation = Math.max(
+        0,
+        MAX_V2_TEXT_CHARS - usedChars - footerLine.length
+      );
+      if (
+        remainingForExplanation > 0 &&
+        countV2Components([container]) + 3 <= MAX_V2_COMPONENTS
+      ) {
+        const fittedExplanation = truncateText(explanation, remainingForExplanation);
+        container
+          .addSeparatorComponents(
+            new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+          )
+          .addTextDisplayComponents(new TextDisplayBuilder().setContent(fittedExplanation));
         usedChars += fittedExplanation.length;
       }
-    } else if (countV2Components([container]) + 3 <= MAX_V2_COMPONENTS) {
-      container
-        .addSeparatorComponents(
-          new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
-        )
-        .addTextDisplayComponents(new TextDisplayBuilder().setContent(fittedExplanation));
-      usedChars += fittedExplanation.length;
     }
   }
 
@@ -175,7 +192,7 @@ class Astro extends SlashCommand {
     const apiKey = this.client.config?.NASA_API_KEY;
     try {
       const date = interaction.options.getString("date");
-      let url = `https://api.nasa.gov/planetary/apod?api_key=${encodeURIComponent(apiKey ?? "")}`;
+      let url = `https://api.nasa.gov/planetary/apod?api_key=${encodeURIComponent(apiKey ?? "")}&thumbs=true`;
       if (date) {
         const parsed = Date.parse(date);
         if (!Number.isNaN(parsed)) {
@@ -195,37 +212,20 @@ class Astro extends SlashCommand {
 
       if (!res.ok || !data || data.error || !data.title) {
         const apiMessage = scrubSecret(data?.msg || data?.error?.message || "", apiKey);
-        await interaction.editReply({
-          components: buildAstroErrorComponents(
-            apiMessage || "No Astronomy Picture of the Day was found for that date."
-          ),
-          flags: MessageFlags.IsComponentsV2,
-        });
+        await interaction.editReply(
+          buildV2Payload(
+            buildAstroErrorComponents(
+              apiMessage || "No Astronomy Picture of the Day was found for that date."
+            )
+          )
+        );
         return;
       }
 
-      await interaction.editReply({
-        components: buildAstroComponents(data),
-        flags: MessageFlags.IsComponentsV2,
-      });
+      await interaction.editReply(buildV2Payload(buildAstroComponents(data)));
     } catch (e) {
       this.client.logger.log(scrubSecret(e, apiKey), "error");
-      const components = buildAstroErrorComponents();
-      if (interaction.deferred || interaction.replied) {
-        await interaction
-          .editReply({
-            components,
-            flags: MessageFlags.IsComponentsV2,
-          })
-          .catch(() => {});
-      } else {
-        await interaction
-          .reply({
-            components,
-            flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
-          })
-          .catch(() => {});
-      }
+      await sendV2ErrorReply(interaction, buildAstroErrorComponents());
     }
   }
 }

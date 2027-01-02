@@ -9,10 +9,10 @@ Hand-written companion to the generated `INDEX.md`. One section per slash comman
 
 ## /astro
 
-NASA Astronomy Picture of the Day lookup with optional `date`.
+NASA Astronomy Picture of the Day lookup with optional `date`, rendered as a Components V2 container with MediaGallery and collapsible long explanations.
 
 - Seed: `config.NASA_API_KEY` and a `fetch` stub if verifying offline.
-- Reach: live NASA APOD calls are network; stub `globalThis.fetch` in a fixture or test to verify embed formatting without hitting NASA.
+- Reach: `test/lookupCommandsV2.test.js` covers V2 layout, collapsible explanations, video thumbnails, and secret scrubbing. Live NASA APOD calls and Discord rendering require a real bot session.
 
 ## /backfill
 
@@ -44,10 +44,10 @@ NSFW random image lookup via `oboobs.ru`.
 
 ## /book
 
-Open Library book search embed.
+Open Library book search rendered as a Components V2 container with cover thumbnail, links, and collapsible long descriptions.
 
 - Seed: none.
-- Reach: calls Open Library over the network via `modules/openLibrary.js`; stub `globalThis.fetch` to verify embed formatting offline.
+- Reach: `test/lookupCommandsV2.test.js` covers V2 layout, collapsible descriptions, not-found, and error handling via stubbed `globalThis.fetch`. Live Open Library calls and Discord rendering require a real bot session.
 
 ## /butts
 
@@ -149,10 +149,10 @@ Generate a Markov chain sentence seeded with `word` from the guild's SQLite DB.
 
 ## /mcu
 
-Next upcoming MCU film countdown embed.
+Next upcoming MCU film countdown rendered as a Components V2 container with poster MediaGallery.
 
 - Seed: none.
-- Reach: network call to `whenisthenextmcufilm.com`; stub `globalThis.fetch` to verify offline.
+- Reach: `test/lookupCommandsV2.test.js` covers V2 layout and error handling via stubbed `globalThis.fetch`. Live `whenisthenextmcufilm.com` calls and Discord rendering require a real bot session.
 
 ## /people
 
@@ -261,10 +261,10 @@ Admin latency test command (same `withResponse` + `resource.message.edit` path a
 
 ## /urban
 
-Urban Dictionary lookup with paginated Next/Prev buttons.
+Urban Dictionary lookup rendered as a Components V2 container with in-container paginated Next/Prev buttons that disable on timeout.
 
 - Seed: none.
-- Reach: network call via `modules/UrbanDictionary.js`; button pagination requires Discord.
+- Reach: `test/lookupCommandsV2.test.js` covers V2 container layout, pagination, timeout disabling, blank random search, not-found, and error handling. Live Urban Dictionary calls and real Discord button clicks require a real bot session.
 
 ## /usage
 
@@ -275,10 +275,10 @@ Ephemeral admin 7-day slash-command usage pulse (or `all:True` for bot owner).
 
 ## /wiki
 
-Wikipedia article summary lookup with OpenSearch autocomplete.
+Wikipedia article summary lookup with OpenSearch autocomplete, rendered as a Components V2 container with collapsible long summaries and ephemeral not-found/disambiguation replies.
 
 - Seed: none.
-- Reach: network calls to `en.wikipedia.org` and `wtf_wikipedia`; stub network calls if testing offline.
+- Reach: `test/lookupCommandsV2.test.js` covers V2 article/disambiguation/not-found/error replies and autocomplete. Live Wikipedia calls and Discord rendering require a real bot session.
 
 ## /wrapped
 
