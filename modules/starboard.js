@@ -8,9 +8,11 @@ import {
   MediaGalleryItemBuilder,
   MessageFlags,
   PermissionsBitField,
+  RESTJSONErrorCodes,
   SectionBuilder,
   SeparatorBuilder,
   SeparatorSpacingSize,
+  StickerFormatType,
   TextDisplayBuilder,
 } from "discord.js";
 import {
@@ -36,8 +38,29 @@ const MAX_STARBOARD_IMAGES = 10;
 const MAX_OTHER_ATTACHMENT_LINKS = 5;
 const MAX_MEDIA_DESCRIPTION_CHARS = 1024;
 const MAX_LEGACY_EMBED_DESCRIPTION = 4096;
-const LOTTIE_STICKER_FORMAT = 3;
 const IMAGE_EXTENSION_RE = /\.(png|jpe?g|gif|webp|avif)$/i;
+const starboardQueues = new Map();
+
+function enqueueStarboardWork(key, task) {
+  const previous = starboardQueues.get(key) || Promise.resolve();
+  const next = previous.then(task, task);
+  const cleanup = () => {
+    if (starboardQueues.get(key) === next) {
+      starboardQueues.delete(key);
+    }
+  };
+  next.then(cleanup, cleanup);
+  starboardQueues.set(key, next);
+  return next;
+}
+
+function isNsfwChannel(channel) {
+  return Boolean(channel?.nsfw || channel?.parent?.nsfw);
+}
+
+function isValidReactionCount(count) {
+  return typeof count === "number" && Number.isFinite(count);
+}
 
 function getStarboardConfig(client, guild) {
   return {
@@ -87,7 +110,7 @@ async function resolveStarboardChannel(guild, starboardData, botUser) {
 
   let starChan =
     guild.channels.cache?.get?.(channelId) ??
-    guild.channels.cache?.find?.((c) => c.id == channelId) ??
+    guild.channels.cache?.find?.((c) => c.id === channelId) ??
     null;
 
   if (!starChan && typeof guild.channels.fetch === "function") {
@@ -150,6 +173,16 @@ function resolveMediaUrl(rawUrl, attachmentByName) {
     return null;
   }
   return isHttpUrl(trimmed) ? trimmed : null;
+}
+
+function resolveUnfurledMediaUrl(media, attachmentByName) {
+  if (!media || typeof media !== "object") return null;
+  return (
+    resolveMediaUrl(media.url, attachmentByName) ||
+    resolveMediaUrl(media.proxyURL, attachmentByName) ||
+    resolveMediaUrl(media.proxy_url, attachmentByName) ||
+    null
+  );
 }
 
 function extractEmbedText(embed) {
@@ -240,10 +273,7 @@ function extractFromMessageLike(source, { isSnapshot = false, state } = {}) {
     walkV2Components(source.components, (comp) => {
       if (comp.type === ComponentType.MediaGallery && Array.isArray(comp.items)) {
         for (const item of comp.items) {
-          const url = resolveMediaUrl(
-            item?.media?.url ?? item?.media?.proxyURL,
-            attachmentByName
-          );
+          const url = resolveUnfurledMediaUrl(item?.media, attachmentByName);
           if (url) {
             addImage(url, {
               description: item?.description,
@@ -252,10 +282,7 @@ function extractFromMessageLike(source, { isSnapshot = false, state } = {}) {
           }
         }
       } else if (comp.type === ComponentType.Thumbnail) {
-        const url = resolveMediaUrl(
-          comp?.media?.url ?? comp?.media?.proxyURL,
-          attachmentByName
-        );
+        const url = resolveUnfurledMediaUrl(comp?.media, attachmentByName);
         if (url) {
           addImage(url, {
             description: comp?.description,
@@ -263,8 +290,8 @@ function extractFromMessageLike(source, { isSnapshot = false, state } = {}) {
           });
         }
       } else if (comp.type === ComponentType.File) {
-        const rawFileUrl = comp?.file?.url ?? comp?.file?.proxyURL;
-        const resolvedUrl = resolveMediaUrl(rawFileUrl, attachmentByName);
+        const rawFileUrl = comp?.file?.url;
+        const resolvedUrl = resolveUnfurledMediaUrl(comp?.file, attachmentByName);
         if (resolvedUrl) {
           const fileName =
             typeof rawFileUrl === "string" && rawFileUrl.startsWith("attachment://")
@@ -329,7 +356,7 @@ function extractFromMessageLike(source, { isSnapshot = false, state } = {}) {
   for (const sticker of stickers) {
     if (!sticker) continue;
     if (
-      sticker.format !== LOTTIE_STICKER_FORMAT &&
+      sticker.format !== StickerFormatType.Lottie &&
       typeof sticker.url === "string" &&
       isHttpUrl(sticker.url)
     ) {
@@ -372,7 +399,7 @@ function extractFromMessageLike(source, { isSnapshot = false, state } = {}) {
   };
 }
 
-function extractStarredMessageContent(msg, { isNsfw = Boolean(msg?.channel?.nsfw) } = {}) {
+function extractStarredMessageContent(msg, { isNsfw = isNsfwChannel(msg?.channel) } = {}) {
   if (isNsfw) {
     return {
       text: isHttpUrl(msg?.url) ? `[NSFW Post](${msg.url})` : "[NSFW Post]",
@@ -407,7 +434,7 @@ function buildStarboardV2Payload({
   message,
   emoji,
   count,
-  isNsfw = Boolean(message?.channel?.nsfw),
+  isNsfw = isNsfwChannel(message?.channel),
 }) {
   const extracted = extractStarredMessageContent(message, { isNsfw });
   const emojiDisplay = formatReactionEmoji(emoji);
@@ -484,7 +511,7 @@ function buildStarboardLegacyPayload({
   message,
   emoji,
   count,
-  isNsfw = Boolean(message?.channel?.nsfw),
+  isNsfw = isNsfwChannel(message?.channel),
 }) {
   const extracted = extractStarredMessageContent(message, { isNsfw });
   const emojiDisplay = formatReactionEmoji(emoji);
@@ -530,9 +557,15 @@ function buildStarboardLegacyPayload({
   };
 }
 
+function buildStarboardEditPayload(starPost, context) {
+  return hasComponentsV2Flag(starPost)
+    ? buildStarboardV2Payload(context)
+    : buildStarboardLegacyPayload(context);
+}
+
 function isUnknownMessageError(err) {
   const code = err?.code ?? err?.status ?? err?.httpStatus;
-  return code === 10008 || code === 404;
+  return code === RESTJSONErrorCodes.UnknownMessage || code === 404;
 }
 
 async function handleStarboardAdd(client, reaction) {
@@ -544,63 +577,55 @@ async function handleStarboardAdd(client, reaction) {
 
   const starboardData = getStarboardConfig(client, guild);
   if (!isStarEmojiMatch(emoji, starboardData)) return;
+  if (!isValidReactionCount(reaction.count)) return;
   if (reaction.count < starboardData.minimumStarCount) return;
 
   const starChan = await resolveStarboardChannel(guild, starboardData, client.user);
   if (!starChan) return;
 
-  const db = client.getDatabase(guild.id);
   const emojiKey = emoji.name;
-  let starMsg = db.starboardFind(reaction.message.id, emojiKey);
+  const queueKey = `${guild.id}:${reaction.message.id}:${emojiKey}`;
 
-  const msg = await reaction.message.fetch();
-  const isNsfw = Boolean(reaction.message.channel?.nsfw || msg?.channel?.nsfw);
+  await enqueueStarboardWork(queueKey, async () => {
+    const db = client.getDatabase(guild.id);
+    let starMsg = db.starboardFind(reaction.message.id, emojiKey);
 
-  if (starMsg) {
-    let starPost = null;
-    try {
-      starPost = await starChan.messages.fetch(starMsg.starMessage);
-    } catch (err) {
-      if (isUnknownMessageError(err)) {
-        db.starboardDelete(starMsg.starMessage);
-        starMsg = null;
-      } else {
-        throw err;
-      }
-    }
-
-    if (starPost) {
-      const payload = hasComponentsV2Flag(starPost)
-        ? buildStarboardV2Payload({
-            message: msg,
-            emoji,
-            count: reaction.count,
-            isNsfw,
-          })
-        : buildStarboardLegacyPayload({
-            message: msg,
-            emoji,
-            count: reaction.count,
-            isNsfw,
-          });
-      await starPost.edit(payload);
-      return;
-    }
-  }
-
-  const newStarMsg = await starChan.send(
-    buildStarboardV2Payload({
+    const msg = await reaction.message.fetch();
+    const isNsfw =
+      isNsfwChannel(reaction.message.channel) || isNsfwChannel(msg?.channel);
+    const context = {
       message: msg,
       emoji,
       count: reaction.count,
       isNsfw,
-    })
-  );
+    };
 
-  db.starboardAdd({
-    message: msg.id,
-    starMessage: newStarMsg.id,
-    startype: emojiKey,
+    if (starMsg) {
+      let starPost = null;
+      try {
+        starPost = await starChan.messages.fetch(starMsg.starMessage);
+      } catch (err) {
+        if (isUnknownMessageError(err)) {
+          db.starboardDelete(starMsg.starMessage);
+          starMsg = null;
+        } else {
+          throw err;
+        }
+      }
+
+      if (starPost) {
+        await starPost.edit(buildStarboardEditPayload(starPost, context));
+        return;
+      }
+    }
+
+    const newStarMsg = await starChan.send(buildStarboardV2Payload(context));
+
+    db.starboardAdd({
+      message: msg.id,
+      starMessage: newStarMsg.id,
+      startype: emojiKey,
+    });
   });
 }
 
@@ -611,49 +636,56 @@ async function handleStarboardRemove(client, reaction) {
   const guild = reaction.message?.guild;
   if (!guild) return;
 
+  if (!isValidReactionCount(reaction.count)) return;
+
   const starboardData = getStarboardConfig(client, guild);
   const starChan = await resolveStarboardChannel(guild, starboardData, client.user);
   if (!starChan) return;
 
-  const db = client.getDatabase(guild.id);
   const emojiKey = emoji.name;
-  const starMsg = db.starboardFind(reaction.message.id, emojiKey);
-  if (!starMsg) return;
+  const queueKey = `${guild.id}:${reaction.message.id}:${emojiKey}`;
 
-  let starPost = null;
-  try {
-    starPost = await starChan.messages.fetch(starMsg.starMessage);
-  } catch (err) {
-    if (isUnknownMessageError(err)) {
+  await enqueueStarboardWork(queueKey, async () => {
+    const db = client.getDatabase(guild.id);
+    const starMsg = db.starboardFind(reaction.message.id, emojiKey);
+    if (!starMsg) return;
+
+    let starPost = null;
+    try {
+      starPost = await starChan.messages.fetch(starMsg.starMessage);
+    } catch (err) {
+      if (isUnknownMessageError(err)) {
+        db.starboardDelete(starMsg.starMessage);
+        return;
+      }
+      throw err;
+    }
+
+    if (reaction.count < starboardData.minimumStarCount) {
+      try {
+        await starPost.delete();
+      } catch (err) {
+        if (!isUnknownMessageError(err)) {
+          throw err;
+        }
+      }
       db.starboardDelete(starMsg.starMessage);
       return;
     }
-    throw err;
-  }
 
-  if (reaction.count < starboardData.minimumStarCount) {
-    db.starboardDelete(starMsg.starMessage);
-    await starPost.delete().catch(() => {});
-    return;
-  }
+    const msg = await reaction.message.fetch();
+    const isNsfw =
+      isNsfwChannel(reaction.message.channel) || isNsfwChannel(msg?.channel);
 
-  const msg = await reaction.message.fetch();
-  const isNsfw = Boolean(reaction.message.channel?.nsfw || msg?.channel?.nsfw);
-  const payload = hasComponentsV2Flag(starPost)
-    ? buildStarboardV2Payload({
+    await starPost.edit(
+      buildStarboardEditPayload(starPost, {
         message: msg,
         emoji,
         count: reaction.count,
         isNsfw,
       })
-    : buildStarboardLegacyPayload({
-        message: msg,
-        emoji,
-        count: reaction.count,
-        isNsfw,
-      });
-
-  await starPost.edit(payload);
+    );
+  });
 }
 
 export {

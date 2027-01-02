@@ -806,4 +806,191 @@ describe("StarBoardAdd and StarBoardRemove events", () => {
     assert.equal(replies[0].flags, MessageFlags.Ephemeral);
     assert.match(replies[0].content, /Updated starboard settings/);
   });
+
+  it("serializes concurrent StarBoardAdd calls at threshold so only one starboard post is created", async () => {
+    const harness = makeStarboardHarness();
+    const addEvent = new StarBoardAdd(harness.client);
+    const starredMsg = makeMessage({ id: "msg-race", content: "Concurrent star burst" });
+
+    let releaseFetch;
+    const fetchGate = new Promise((resolve) => {
+      releaseFetch = resolve;
+    });
+    let fetchCalls = 0;
+
+    const makeReaction = (count) => ({
+      _emoji: { name: "⭐", id: null },
+      emoji: { name: "⭐", id: null },
+      count,
+      message: {
+        id: starredMsg.id,
+        guild: harness.guild,
+        channel: starredMsg.channel,
+        fetch: async () => {
+          fetchCalls += 1;
+          if (fetchCalls === 1) await fetchGate;
+          return starredMsg;
+        },
+      },
+    });
+
+    const p1 = addEvent.run(makeReaction(3));
+    const p2 = addEvent.run(makeReaction(4));
+    releaseFetch();
+    await Promise.all([p1, p2]);
+
+    assert.equal(harness.loggedErrors.length, 0);
+    assert.equal(harness.sent.length, 1);
+    assert.equal(harness.edited.length, 1);
+    assert.equal(harness.dbRows.length, 1);
+    assert.match(
+      extractV2Text(harness.edited[0].payload.components).join("\n"),
+      /⭐ × 4/
+    );
+  });
+
+  it("preserves DB row and logs error if starPost.delete() fails with a non-404 error", async () => {
+    const failingPost = {
+      id: "v2-star-fail",
+      flags: new MessageFlagsBitField([MessageFlags.IsComponentsV2]),
+      edit: async () => {},
+      delete: async () => {
+        const err = new Error("Missing Permissions");
+        err.code = 50013;
+        throw err;
+      },
+    };
+    const harness = makeStarboardHarness({
+      existingPosts: new Map([["v2-star-fail", failingPost]]),
+      existingDbRows: [
+        { message: "msg-del-fail", starMessage: "v2-star-fail", startype: "⭐" },
+      ],
+    });
+    const removeEvent = new StarBoardRemove(harness.client);
+
+    await removeEvent.run({
+      _emoji: { name: "⭐", id: null },
+      emoji: { name: "⭐", id: null },
+      count: 2,
+      message: {
+        id: "msg-del-fail",
+        guild: harness.guild,
+        channel: { id: "chan-1", name: "general", nsfw: false },
+        fetch: async () => makeMessage({ id: "msg-del-fail" }),
+      },
+    });
+
+    assert.equal(harness.loggedErrors.length, 1);
+    assert.equal(harness.dbRows.length, 1);
+  });
+
+  it("falls back to snake_case proxy_url when V2 attachment:// URL is not in msg.attachments", () => {
+    const msg = makeMessage({
+      components: [
+        {
+          type: ComponentType.Container,
+          components: [
+            {
+              type: ComponentType.Section,
+              components: [
+                { type: ComponentType.TextDisplay, content: "Received V2 card" },
+              ],
+              accessory: {
+                type: ComponentType.Thumbnail,
+                media: {
+                  url: "attachment://thumb.png",
+                  proxy_url: "https://media.discordapp.net/attachments/1/2/thumb.png",
+                },
+              },
+            },
+            {
+              type: ComponentType.MediaGallery,
+              items: [
+                {
+                  media: {
+                    url: "attachment://gallery.jpg",
+                    proxy_url: "https://media.discordapp.net/attachments/1/2/gallery.jpg",
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const extracted = extractStarredMessageContent(msg);
+    assert.deepEqual(
+      extracted.images.map((i) => i.url),
+      [
+        "https://media.discordapp.net/attachments/1/2/thumb.png",
+        "https://media.discordapp.net/attachments/1/2/gallery.jpg",
+      ]
+    );
+  });
+
+  it("redacts messages inside threads whose parent channel is NSFW", () => {
+    const threadMsg = makeMessage({
+      content: "thread secret text",
+      channel: {
+        id: "thread-1",
+        name: "spicy-thread",
+        nsfw: false,
+        parent: { id: "parent-nsfw", name: "spicy", nsfw: true },
+      },
+      attachments: new Collection([
+        [
+          "1",
+          {
+            name: "secret.png",
+            url: "https://example.com/secret.png",
+            contentType: "image/png",
+          },
+        ],
+      ]),
+    });
+
+    const payload = buildStarboardV2Payload({
+      message: threadMsg,
+      emoji: { name: "⭐", id: null },
+      count: 3,
+    });
+    const renderedText = extractV2Text(payload.components).join("\n");
+    assert.match(renderedText, /\[NSFW Post\]/);
+    assert.doesNotMatch(renderedText, /thread secret text/);
+    assert.equal(collectMediaUrls(payload.components).length, 0);
+  });
+
+  it("ignores partial/unfetched reactions with null count on StarBoardRemove", async () => {
+    const deleted = [];
+    const post = {
+      id: "v2-star-null",
+      flags: new MessageFlagsBitField([MessageFlags.IsComponentsV2]),
+      edit: async () => {},
+      delete: async () => deleted.push("v2-star-null"),
+    };
+    const harness = makeStarboardHarness({
+      existingPosts: new Map([["v2-star-null", post]]),
+      existingDbRows: [
+        { message: "msg-null", starMessage: "v2-star-null", startype: "⭐" },
+      ],
+    });
+    const removeEvent = new StarBoardRemove(harness.client);
+
+    await removeEvent.run({
+      _emoji: { name: "⭐", id: null },
+      emoji: { name: "⭐", id: null },
+      count: null,
+      message: {
+        id: "msg-null",
+        guild: harness.guild,
+        channel: { id: "chan-1", name: "general", nsfw: false },
+        fetch: async () => makeMessage({ id: "msg-null" }),
+      },
+    });
+
+    assert.equal(deleted.length, 0);
+    assert.equal(harness.dbRows.length, 1);
+    assert.equal(harness.loggedErrors.length, 0);
+  });
 });
